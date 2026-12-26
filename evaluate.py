@@ -3,7 +3,7 @@
 Turns a simulation into the numbers that matter for a trading desk: total P&L, gross
 value per MWh cycled, annualised Sharpe, maximum drawdown, historical VaR, hit rate.
 No numbers are hardcoded — everything is derived from the fed simulation, so figures are
-only as real as the data behind them (synthetic today; UK market data once sourced).
+only as real as the data behind them (synthetic in tests; real BMRS data in the reports).
 """
 from __future__ import annotations
 

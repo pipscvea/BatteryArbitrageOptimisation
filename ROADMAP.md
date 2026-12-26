@@ -80,7 +80,8 @@ Status: `evaluate.py` computes P&L, £/MWh, Sharpe, drawdown, hit rate.
 `robustness.py` runs an **expanding-window walk-forward across every quarter** — on
 2 years of real data (2023Q2–2024Q4) the ML strategy is profitable in 7/7 quarters,
 beats naïve in 6/7, and captures ~72% of the myopic-perfect ceiling, with 2024Q1 a
-clear weak regime (10% capture). Still to compare: statistical vs ML vs optimisation.
+clear weak regime (7% of the myopic reference, 5% of the LP optimum). ML vs optimisation
+(LP, MPC) is now compared; a statistical baseline is still to add.
 
 ### 5. Risk analysis
 Beyond P&L: volatility, max drawdown, downside risk, exposure, VaR, stress scenarios,
@@ -90,8 +91,8 @@ Status: `risk.py` computes VaR, **CVaR/expected shortfall**, Sortino, downside d
 drawdown depth **and duration**, skew/kurtosis, exposure; runs a **forecast-error
 sensitivity** sweep (P&L vs injected forecast noise) and a **regime stress** attribution
 (high/low volatility, price spikes, negative prices), attributing **realised cash flow
-separately from mark-to-market**. On 2024 test data: Sharpe ~16, Sortino ~21, fat right
-tail (skew +1.4, kurtosis 13); price spikes (15% of periods) generate ~64% of realised
+separately from mark-to-market**. On 2024 test data: Sharpe ~16, Sortino ~20, fat right
+tail (skew +1.3, kurtosis 14); price spikes (15% of periods) generate ~63% of realised
 P&L. Negative-price periods earn **positive realised cash (+£0.5k)** — the strategy
 correctly charges when paid to consume — while their −£7.7k mark-to-market is a transient
 inventory revaluation, not a loss (an earlier MtM-inclusive view misread this). P&L decays
@@ -106,10 +107,17 @@ capture), with scheduled regeneration (`--live --every N`). Still a replay on ou
 data, not an execution record — real-time input availability is not modelled.
 
 ## What is deliberately NOT done yet
-- No live/real performance numbers — the CSVs (`SystemSellAndBuyPrices/`,
-  `RollingSystemDemand/`) are not in the repo. Everything is verified on synthetic data.
-- Fundamental driver data (wind/solar/gas/carbon/weather) not yet sourced → Stage 2 hooks only.
-- VaR stress suite, scenario-based stochastic dispatch: planned.
+Real-data results now exist (2023–24 BMRS; see [RESULTS.md](RESULTS.md)) — the market
+CSVs themselves stay out of the repo and are re-fetched with `fetch_bmrs.py`. Still open:
+- **Live trading.** The dashboard's live view is a replay on outturn data, not an
+  execution record; real-time input availability, execution and settlement are not modelled.
+- **Scenario-based / chance-constrained stochastic dispatch** — the remaining lever for the
+  gap to the LP optimum, after robust MPC and confidence sizing both came out negative.
+- **More drivers:** wind, interconnector flow and gas (CCGT output) are in; solar, system
+  imbalance volume, gas price, carbon, weather and outages are not. No SHAP attribution yet.
+- **A statistical forecast baseline** for the strategy comparison.
+- **Risk:** VaR term structure and explicit extreme-scenario replays.
+- **Coverage:** one battery configuration, one market, two years.
 
 ## Anti-goal
 Not "I trained XGBoost/LSTM/Transformer to predict prices with 97% accuracy."

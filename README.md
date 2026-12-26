@@ -185,8 +185,19 @@ the output.
   (the commercial gate: forecasts below this expected edge are not traded).
 
 ## Status & honesty note
-No performance figures are quoted here on purpose — the real CSVs aren't in the repo, so
-every number would be synthetic. The evaluation harness computes metrics from whatever
-data is supplied; run `backtest.py` on real UK data to produce reportable results.
-The legacy 40 MB `refined_model1_*.joblib` predates this refactor and is incompatible
+The pipeline has been run on real GB data (Elexon BMRS, 2023–2024, ~35,000 half-hourly
+periods). Headline, out-of-sample over a 7-quarter walk-forward: **£126,165 against an LP
+optimum of £224,967 — 56% capture — profitable in 7 of 7 quarters.** The full results,
+including the negative ones (MPC, robust MPC and confidence sizing all fail to beat the
+simple heuristic), are in [RESULTS.md](RESULTS.md).
+
+Those figures are a backtest, not live trading: no execution latency, settlement
+reconciliation or market impact, one battery configuration, one market, two years.
+
+The market CSVs are not committed, so nothing here can be checked from the repo alone —
+fetch the data with `fetch_bmrs.py` and re-run `backtest.py`, `robustness.py`, `risk.py`
+and `calibration.py` to reproduce every number. Tests use synthetic data only and verify
+the plumbing, not the performance.
+
+The legacy 40 MB `refined_model1_*.joblib` predates the refactor and is incompatible
 with the current features — retrain with `training.py`.
