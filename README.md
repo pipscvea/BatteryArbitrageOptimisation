@@ -152,6 +152,12 @@ expected £** over the next 1–24 h with a 10–90% band) · **risk** (P&L dist
 VaR / CVaR, drawdown, forecast-error sensitivity, regime attribution). Every chart has a
 hover read-out and a data-table view, and the page follows the light / dark system theme.
 
+The file is still a single self-contained document, but it is laid out as **separate
+pages** — Live, Overview, Market data, Performance, Profit capture, Forecasting, Risk —
+one shown at a time, switched from the tab bar or the previous / next links. Each page has
+its own address (`dashboard.html#market`, `#risk`, …), so a specific page can be
+bookmarked or linked.
+
 The near-term expectation is empirical, not modelled: for the latest state (forecast
 quantile bin × 6-hour block of the day) it reports the mean and spread of the P&L the
 strategy *actually* earned over the following N hours in every earlier out-of-sample

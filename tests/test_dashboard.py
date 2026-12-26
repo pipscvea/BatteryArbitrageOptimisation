@@ -140,6 +140,10 @@ def test_render_is_self_contained_and_escapes_data(history, live):
     assert not re.search(r"""(src|href)\s*=\s*["']https?:""", html)
     assert "@import" not in html and "<link" not in html
     assert html.count("</script>") == 2                      # data block + code block only
+    # Separate pages live inside the one file, routed on the URL hash.
+    assert 'addEventListener("hashchange"' in html
+    for page in ("live", "overview", "market", "performance", "capture", "forecast", "risk"):
+        assert f'section("{page}"' in html
     assert '<meta http-equiv="refresh" content="1800">' in html
     payload = html.split('<script type="application/json" id="data">')[1].split("</script>")[0]
     assert json.loads(payload)["meta"]["probe"] == data["meta"]["probe"]
