@@ -12,7 +12,7 @@ perfect-foresight myopic reference and the naive baseline, plus aggregate stats 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import matplotlib
 matplotlib.use("Agg")
@@ -30,7 +30,7 @@ from labels import forward_price_change
 from simulate import simulate
 from strategy import forecast_requests
 from calibration import evaluate_calibration, purge
-from tuning import tune_confidence
+from tuning import DEFAULT_MIN_EDGES, tune_confidence, tune_min_edge, with_min_edge
 
 HORIZON = 4
 MIN_TRAIN_PERIODS = 48 * 60  # need ~2 months of history before the first test quarter
@@ -64,6 +64,15 @@ class QuarterResult:
     brier_cal: float = float("nan")
     ece_raw: float = float("nan")
     ece_cal: float = float("nan")
+    # Validation-tuned min_edge_per_mwh (tuned on pre-quarter history only).
+    gate: float = float("nan")           # the gate validation chose for this quarter
+    gate_pnl: float = float("nan")
+    gate_sharpe: float = float("nan")
+    gate_maxdd: float = float("nan")
+    gate_mwh: float = float("nan")
+    # DIAGNOSTIC ONLY: out-of-sample P&L of every FIXED gate on this quarter. Never used
+    # to choose anything (that would be tuning on test) — it shows how flat the choice is.
+    gate_grid_pnl: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -93,6 +102,7 @@ def run():
     wf = walk_forward(assemble_market_data(), batt, trade)
     _report(wf.results)
     _report_confidence(wf.results)
+    _report_gate(wf.results, trade.min_edge_per_mwh)
     _plot(wf.results, wf.pnl)
     return wf.results
 
@@ -152,6 +162,17 @@ def walk_forward(df: pd.DataFrame, batt, trade) -> WalkForward:
         reports, _ = evaluate_calibration(tuned.model, df, X, batt, trade, test_idx, HORIZON)
         mean = lambda k: sum(getattr(r, k) for r in reports.values()) / len(reports)
 
+        # Validation-tuned gate: same split of the pre-quarter history, same forecast on
+        # the quarter itself — only min_edge_per_mwh differs from the heuristic.
+        gate, _ = tune_min_edge(df, X, batt, trade, prior_idx[:-n_cal], prior_idx[-n_cal:],
+                                HORIZON)
+        gate_sim = simulate(forecast_requests(forecast, dft, batt, with_min_edge(trade, gate)),
+                            ssp, sbp, batt, trade)
+        gm = evaluate(gate_sim, batt)
+        grid_pnl = {e: evaluate(simulate(
+            forecast_requests(forecast, dft, batt, with_min_edge(trade, e)),
+            ssp, sbp, batt, trade), batt).total_pnl for e in DEFAULT_MIN_EDGES}
+
         results.append(QuarterResult(
             quarter=str(q), periods=len(test_idx),
             ml_pnl=ml.total_pnl, ml_sharpe=ml.sharpe_annualised, ml_maxdd=ml.max_drawdown,
@@ -167,6 +188,8 @@ def walk_forward(df: pd.DataFrame, batt, trade) -> WalkForward:
             conf_ramp=f"{tuned.best_active.p_min:.1f}-{tuned.best_active.p_full:.1f}",
             brier_raw=mean("brier_raw"), brier_cal=mean("brier_cal"),
             ece_raw=mean("ece_raw"), ece_cal=mean("ece_cal"),
+            gate=gate, gate_pnl=gm.total_pnl, gate_sharpe=gm.sharpe_annualised,
+            gate_maxdd=gm.max_drawdown, gate_mwh=gm.throughput_mwh, gate_grid_pnl=grid_pnl,
         ))
         # Per-period P&L by strategy; cumsum across quarters gives a continuous curve.
         pnl_pieces.append(pd.DataFrame({
@@ -249,6 +272,39 @@ def _report_confidence(results):
           f"calibrated {sum(r.ece_cal for r in results) / n:.4f}   "
           f"(calibration improves Brier in "
           f"{sum(r.brier_cal < r.brier_raw for r in results)}/{n} quarters)")
+
+
+def _report_gate(results, configured: float):
+    """Honest before/after: configured min_edge_per_mwh vs a validation-tuned one."""
+    if not results:
+        return
+    print(f"\nValidation-tuned min_edge_per_mwh vs the configured £{configured:.0f}/MWh "
+          "(same forecast; gate tuned on pre-quarter history only):\n")
+    print(f"{'quarter':>8}{'gate £':>8}{'fixed P&L':>11}{'tuned P&L':>11}{'delta':>9}"
+          f"{'fixed Sh':>10}{'tuned Sh':>10}{'fixed DD':>10}{'tuned DD':>10}"
+          f"{'fixed MWh':>11}{'tuned MWh':>11}")
+    for r in results:
+        print(f"{r.quarter:>8}{r.gate:>8.0f}{r.ml_pnl:>11,.0f}{r.gate_pnl:>11,.0f}"
+              f"{r.gate_pnl - r.ml_pnl:>9,.0f}{r.ml_sharpe:>10.2f}{r.gate_sharpe:>10.2f}"
+              f"{r.ml_maxdd:>10.2%}{r.gate_maxdd:>10.2%}{r.ml_mwh:>11,.0f}{r.gate_mwh:>11,.0f}")
+    n = len(results)
+    ml, gp, lp = (sum(getattr(r, k) for r in results) for k in ("ml_pnl", "gate_pnl", "lp_pnl"))
+    print(f"\nAggregate over {n} quarters:")
+    print(f"  Configured gate         £{ml:>9,.0f}   capture {ml / lp:.1%}   "
+          f"mean Sharpe {sum(r.ml_sharpe for r in results) / n:.2f}   "
+          f"£/MWh {ml / sum(r.ml_mwh for r in results):.2f}")
+    print(f"  Validation-tuned gate   £{gp:>9,.0f}   capture {gp / lp:.1%}   "
+          f"mean Sharpe {sum(r.gate_sharpe for r in results) / n:.2f}   "
+          f"£/MWh {gp / sum(r.gate_mwh for r in results):.2f}")
+    print(f"  Tuned beats configured  {sum(r.gate_pnl > r.ml_pnl for r in results)}/{n} quarters on P&L, "
+          f"{sum(r.gate_sharpe > r.ml_sharpe for r in results)}/{n} on Sharpe; "
+          f"gate changed from the default in {sum(r.gate != configured for r in results)}/{n}")
+    print("\n  Diagnostic only (NOT a selection — choosing from this table would be tuning on "
+          "test):\n  out-of-sample total P&L if one fixed gate had been used in every quarter")
+    for e in sorted(results[0].gate_grid_pnl):
+        tot = sum(r.gate_grid_pnl[e] for r in results)
+        print(f"    gate £{e:>4.0f}/MWh   £{tot:>9,.0f}   capture {tot / lp:.1%}"
+              f"{'   <- configured' if e == configured else ''}")
 
 
 def _plot(results, pnl):

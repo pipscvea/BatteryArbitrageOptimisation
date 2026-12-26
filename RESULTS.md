@@ -180,15 +180,48 @@ positive-expectation trade only helps if it frees capacity for a better one, and
 calibrated probabilities are kept as a forecast-quality diagnostic and as the input a
 stochastic / chance-constrained dispatch would need.
 
-## 6. Limitations
+## 6. Re-tuning the commercial gate (`min_edge_per_mwh`)
+
+The gate — the minimum expected edge, net of costs, needed to open a trade — had been a
+fixed £3/MWh. It is now tuned on validation (`tuning.tune_min_edge`, and jointly with
+horizon and sizing in `tuning.sweep`), with the configured value always a candidate.
+
+**Validation consistently wants a lower gate, and it helps a little out-of-sample.**
+Walk-forward, same forecast, gate chosen only from pre-quarter history:
+
+| | P&L | capture of LP | mean Sharpe | £/MWh |
+|---|---|---|---|---|
+| Configured gate (£3) | £126,165 | 56.1% | 13.04 | 26.93 |
+| Validation-tuned gate | **£127,836** | **56.8%** | **13.22** | 25.87 |
+
+Validation picks £0 in five quarters, £1 and £2 in the other two — never the default — and
+the tuned gate wins on P&L and Sharpe in 6 / 7 quarters (it loses £522 in 2023Q2, the
+quarter with the least history to tune on). On the single tuned test window the same
+thing happens: validation selects £0 and test P&L goes from £28,796 to £29,324.
+
+**But it is a +1.3% effect, not a new lever.** The response is flat near the bottom:
+used as a fixed value in every quarter, gates of £0–£3 all land within 1% of each other
+(£128.2k → £126.2k), and P&L only falls away meaningfully above £5 (£8: £119.6k, £20:
+£83.6k). That table is a diagnostic, not a selection — choosing from it would be tuning
+on test. A lower gate also trades ~6% more energy for a lower £/MWh, so the gain depends
+on the £2/MWh degradation proxy being right; with costlier cycling it would shrink or
+reverse. The edge already nets off costs, so "£0" still means "only trade a positive
+expected edge".
+
+**Verdict.** A real but small improvement. `TradingConfig.yaml` is left at £3 so the
+headline figures in this document stay comparable; lowering it is a one-line change
+whose expected benefit is about +1%.
+
+## 7. Limitations
 
 - One battery configuration; £ figures scale with size/power.
 - Two years of one market (GB); results should be re-tested across more regimes.
 - The deployed policy is a heuristic; the forecast is a point estimate, not a calibrated
-  distribution; the horizon is fixed (tuned once, not per regime).
+  distribution; the horizon is fixed (tuned once, not per regime). The edge gate can now
+  be tuned per window (§6) but the config default is unchanged.
 - Backtest, not live: no real-time data latency, execution, or settlement reconciliation.
 
-## 7. Next steps
+## 8. Next steps
 
 1. **Robust/stochastic MPC** — respect forecast uncertainty (shrink far horizons, chance
    constraints) to close the ML→LP gap; the single biggest performance lever.
