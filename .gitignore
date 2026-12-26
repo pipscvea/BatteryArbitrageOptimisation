@@ -18,8 +18,7 @@ __pycache__/
 .pytest_cache/
 
 # Trained model artifacts (retrain locally with training.py)
-forecast_regressor.joblib
-forecast_classifier.joblib
+*.joblib
 
 # Generated PDF report (regenerate with docs/build_report.py)
 docs/*.pdf
