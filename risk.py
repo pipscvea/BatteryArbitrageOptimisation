@@ -133,22 +133,15 @@ def stress_by_regime(res: SimResult, df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def run():
-    """Full Stage 5 report on the tuned ML strategy over the held-out test window."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from pathlib import Path
-
-    from config import load_battery_config, load_trading_config
-    from data_pipeline import assemble_market_data
+def compute(df: pd.DataFrame, batt: BatteryConfig, trade: TradingConfig) -> dict:
+    """Stage 5 analysis of the tuned ML strategy on the held-out tail of ``df`` — the
+    numbers behind ``run()`` and the dashboard's risk panel. Returns the simulation, the
+    risk metrics, the forecast-error sensitivity sweep and the regime attribution."""
     from features import active_feature_columns, build_features
     from forecasting import fit_regressor
     from labels import forward_price_change
-    from strategy import model_requests
+    from strategy import forecast_requests
 
-    batt, trade = load_battery_config(), load_trading_config()
-    df = assemble_market_data()
     feats = build_features(df)
     cols = active_feature_columns(feats)
     X = feats[cols]
@@ -161,21 +154,39 @@ def run():
 
     model = fit_regressor(X.loc[tr], y.loc[tr])
     df_test = df.loc[test_idx]
-    req = model_requests(model, X.loc[test_idx], df_test, batt, trade)
+    forecast = pd.Series(model.predict(X.loc[test_idx]), index=test_idx)
+    req = forecast_requests(forecast, df_test, batt, trade)
     res = simulate(req, df_test["SystemSellPrice"], df_test["SystemBuyPrice"], batt, trade)
+    return {
+        "res": res, "df_test": df_test, "forecast": forecast, "train_frac": TRAIN_FRAC,
+        "metrics": extended_risk(res, batt),
+        "sensitivity": forecast_error_sensitivity(forecast, df_test, batt, trade, NOISE_SIGMAS),
+        "regimes": stress_by_regime(res, df_test),
+    }
 
-    rm = extended_risk(res, batt)
-    print(f"\nRisk metrics (tuned ML, {len(test_idx)} test periods):")
+
+def run():
+    """Full Stage 5 report on the tuned ML strategy over the held-out test window."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from pathlib import Path
+
+    from config import load_battery_config, load_trading_config
+    from data_pipeline import assemble_market_data
+
+    batt, trade = load_battery_config(), load_trading_config()
+    out = compute(assemble_market_data(), batt, trade)
+    res, rm, sens, regimes = out["res"], out["metrics"], out["sensitivity"], out["regimes"]
+
+    print(f"\nRisk metrics (tuned ML, {len(out['df_test'])} test periods):")
     for k, v in rm.as_dict().items():
         print(f"  {k:<18} {v:,.3f}" if abs(v) < 1000 else f"  {k:<18} {v:,.0f}")
 
-    forecast = pd.Series(model.predict(X.loc[test_idx]), index=test_idx)
-    sens = forecast_error_sensitivity(forecast, df_test, batt, trade, NOISE_SIGMAS)
     print("\nForecast-error sensitivity (noise std -> P&L):")
     for sigma, pnl, sh in sens:
         print(f"  sigma={sigma:>4.0f} £/MWh   P&L £{pnl:>8,.0f}   Sharpe {sh:>6.2f}")
 
-    regimes = stress_by_regime(res, df_test)
     print("\nRegime stress (P&L attribution):")
     print(regimes.to_string(index=False))
 

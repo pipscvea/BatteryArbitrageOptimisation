@@ -28,7 +28,7 @@ from features import active_feature_columns, build_features
 from forecasting import fit_regressor
 from labels import forward_price_change
 from simulate import simulate
-from strategy import model_requests
+from strategy import forecast_requests
 from calibration import evaluate_calibration, purge
 from tuning import tune_confidence
 
@@ -66,9 +66,39 @@ class QuarterResult:
     ece_cal: float = float("nan")
 
 
+@dataclass
+class WalkForward:
+    """Everything the walk-forward produced, out-of-sample, for reuse (dashboard.py).
+
+    ``pnl``: per-period P&L (£) by strategy over all test quarters, with the first period
+    of each quarter zeroed (it only revalues the identical opening inventory), so a cumsum
+    is a continuous equity curve. ``forecast``: the regressor's forecast price change.
+    ``probs``: raw and calibrated P(trade pays) for both sides.
+    """
+    results: list
+    pnl: pd.DataFrame
+    forecast: pd.Series
+    probs: pd.DataFrame
+
+
+def _piece(sim) -> pd.Series:
+    piece = sim.period_pnl().copy()
+    if len(piece):
+        piece.iloc[0] = 0.0
+    return piece
+
+
 def run():
     batt, trade = load_battery_config(), load_trading_config()
-    df = assemble_market_data()
+    wf = walk_forward(assemble_market_data(), batt, trade)
+    _report(wf.results)
+    _report_confidence(wf.results)
+    _plot(wf.results, wf.pnl)
+    return wf.results
+
+
+def walk_forward(df: pd.DataFrame, batt, trade) -> WalkForward:
+    """Expanding-window walk-forward over every calendar quarter of ``df``."""
     feats = build_features(df)
     cols = active_feature_columns(feats)
     X = feats[cols]
@@ -78,7 +108,7 @@ def run():
 
     quarters = dfv.index.tz_localize(None).to_period("Q")
     results: list[QuarterResult] = []
-    ml_equity_pieces, conf_equity_pieces = [], []
+    pnl_pieces, forecast_pieces, prob_pieces = [], [], []
 
     for q in quarters.unique():
         test_mask = quarters == q
@@ -94,15 +124,16 @@ def run():
         dft = dfv.loc[test_idx]
         ssp, sbp = dft["SystemSellPrice"], dft["SystemBuyPrice"]
 
-        ml_req = model_requests(model, X.loc[test_idx], dft, batt, trade)
-        ml_sim = simulate(ml_req, ssp, sbp, batt, trade)
+        forecast = pd.Series(model.predict(X.loc[test_idx]), index=test_idx)
+        ml_sim = simulate(forecast_requests(forecast, dft, batt, trade), ssp, sbp, batt, trade)
         ml = evaluate(ml_sim, batt)
-        lp = evaluate(simulate(
-            optimal_dispatch(dft, batt, trade), ssp, sbp, batt, trade), batt)
-        myopic = evaluate(simulate(
-            benchmarks.perfect_foresight_myopic(dft, batt, trade, HORIZON), ssp, sbp, batt, trade), batt)
-        naive = evaluate(simulate(
-            benchmarks.naive_time_of_day(dft, batt), ssp, sbp, batt, trade), batt)
+        lp_sim = simulate(optimal_dispatch(dft, batt, trade), ssp, sbp, batt, trade)
+        lp = evaluate(lp_sim, batt)
+        myopic_sim = simulate(benchmarks.perfect_foresight_myopic(dft, batt, trade, HORIZON),
+                              ssp, sbp, batt, trade)
+        myopic = evaluate(myopic_sim, batt)
+        naive_sim = simulate(benchmarks.naive_time_of_day(dft, batt), ssp, sbp, batt, trade)
+        naive = evaluate(naive_sim, batt)
 
         # Calibrated confidence sizing. Split the PRE-quarter history chronologically:
         # older part fits the classifiers, the most recent part calibrates them and tunes
@@ -112,9 +143,9 @@ def run():
         tuned = tune_confidence(df, X, batt, trade, prior_idx[:-n_cal], prior_idx[-n_cal:],
                                 HORIZON)
         pc, pd_ = tuned.model.predict(X.loc[test_idx])
-        conf_sim = simulate(model_requests(model, X.loc[test_idx], dft, batt, trade,
-                                           prob_charge=pc, prob_discharge=pd_,
-                                           confidence=tuned.best_active),
+        conf_sim = simulate(forecast_requests(forecast, dft, batt, trade,
+                                              prob_charge=pc, prob_discharge=pd_,
+                                              confidence=tuned.best_active),
                             ssp, sbp, batt, trade)
         conf = evaluate(conf_sim, batt)
         selected = tuned.selected is not None
@@ -137,22 +168,22 @@ def run():
             brier_raw=mean("brier_raw"), brier_cal=mean("brier_cal"),
             ece_raw=mean("ece_raw"), ece_cal=mean("ece_cal"),
         ))
-        cpiece = conf_sim.period_pnl().copy()
-        if len(cpiece):
-            cpiece.iloc[0] = 0.0
-        conf_equity_pieces.append(cpiece)
-        # Collect per-period P&L increments; cumsum across quarters gives a continuous
-        # curve. Zero the first period of each quarter (it only revalues the identical
-        # initial inventory, not a trade result) to avoid a stitching sawtooth.
-        piece = ml_sim.period_pnl().copy()
-        if len(piece):
-            piece.iloc[0] = 0.0
-        ml_equity_pieces.append(piece)
+        # Per-period P&L by strategy; cumsum across quarters gives a continuous curve.
+        pnl_pieces.append(pd.DataFrame({
+            "ml": _piece(ml_sim), "conf": _piece(conf_sim), "lp": _piece(lp_sim),
+            "myopic": _piece(myopic_sim), "naive": _piece(naive_sim)}))
+        forecast_pieces.append(forecast)
+        rc, rd = tuned.model.predict(X.loc[test_idx], calibrated=False)
+        prob_pieces.append(pd.DataFrame({"charge_raw": rc, "charge_cal": pc,
+                                         "discharge_raw": rd, "discharge_cal": pd_}))
 
-    _report(results)
-    _report_confidence(results)
-    _plot(results, ml_equity_pieces, conf_equity_pieces)
-    return results
+    cat = lambda pieces, empty: pd.concat(pieces).sort_index() if pieces else empty
+    return WalkForward(
+        results,
+        cat(pnl_pieces, pd.DataFrame(columns=["ml", "conf", "lp", "myopic", "naive"])),
+        cat(forecast_pieces, pd.Series(dtype=float)),
+        cat(prob_pieces, pd.DataFrame(columns=["charge_raw", "charge_cal",
+                                               "discharge_raw", "discharge_cal"])))
 
 
 def _report(results):
@@ -220,7 +251,7 @@ def _report_confidence(results):
           f"{sum(r.brier_cal < r.brier_raw for r in results)}/{n} quarters)")
 
 
-def _plot(results, ml_equity_pieces, conf_equity_pieces=()):
+def _plot(results, pnl):
     if not results:
         return
     from pathlib import Path
@@ -242,14 +273,11 @@ def _plot(results, ml_equity_pieces, conf_equity_pieces=()):
     ax[0].legend()
     ax[0].grid(True, alpha=0.3)
 
-    pnl = pd.concat(ml_equity_pieces)
-    equity = pnl.groupby(pnl.index).last().sort_index().cumsum()
-    ax[1].plot(equity.index, equity.values, color="steelblue", label="ML heuristic")
-    if conf_equity_pieces:
-        cp = pd.concat(conf_equity_pieces)
-        ceq = cp.groupby(cp.index).last().sort_index().cumsum()
-        ax[1].plot(ceq.index, ceq.values, color="#0b6b5f", label="ML + calibrated conf. sizing")
-        ax[1].legend()
+    equity = pnl.cumsum()
+    ax[1].plot(equity.index, equity["ml"].values, color="steelblue", label="ML heuristic")
+    ax[1].plot(equity.index, equity["conf"].values, color="#0b6b5f",
+               label="ML + calibrated conf. sizing")
+    ax[1].legend()
     ax[1].set_title("Cumulative ML P&L across regimes")
     ax[1].set_ylabel("Cumulative P&L (£)")
     ax[1].grid(True, alpha=0.3)
