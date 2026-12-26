@@ -49,11 +49,11 @@ Train on all prior data, test on each quarter, out-of-sample.
 |---|---|
 | Profitable quarters | **7 / 7** |
 | Beats naïve baseline | 6 / 7 |
-| ML total P&L | **£126,982** |
+| ML total P&L | **£126,165** |
 | LP optimum (true ceiling) | £224,967 |
 | **Capture of the optimum** | **56%** |
-| Mean quarter Sharpe | 13.2 |
-| Worst quarter | 2024Q1 (£1,818; 8% capture) |
+| Mean quarter Sharpe | 13.0 |
+| Worst quarter | 2024Q1 (£1,165; 5% capture) |
 
 ![Walk-forward robustness](figs/robustness_walkforward.png)
 
@@ -66,18 +66,19 @@ cumulative curve rises steadily with a visible flat spot in the weak 2024Q1 regi
 |---|---|---|---|
 | LP optimum | £48,013 | 24.8 | perfect-foresight upper bound |
 | Perfect-foresight myopic | £37,120 | 19.6 | reference, not a bound |
-| **ML forecast (tuned heuristic)** | **£30,057** | 16.3 | the deployed strategy |
-| MPC (forecast + rolling LP) | £9,907 | 5.7 | see finding below |
+| **ML forecast (tuned heuristic)** | **£28,796** | 15.4 | the deployed strategy |
+| ML + calibrated confidence sizing | £29,589 | 16.0 | *not* selected by validation — see §5 |
+| MPC (forecast + rolling LP) | £9,200 | 4.8 | see finding below |
 | Naïve time-of-day | £9,346 | 3.9 | zero-forecast baseline |
 
 ### Risk profile (Stage 5)
 
 | | |
 |---|---|
-| Sharpe / Sortino | ~16 / ~21 |
-| VaR₉₅ / CVaR₉₅ (per period) | £37 / £69 |
+| Sharpe / Sortino | ~16 / ~20 |
+| VaR₉₅ / CVaR₉₅ (per period) | £37 / £71 |
 | Max drawdown / duration | 0.6% / ~166 periods |
-| P&L distribution | right-skewed (skew +1.4, excess kurtosis 13) |
+| P&L distribution | right-skewed (skew +1.3, excess kurtosis 14) |
 | Exposure | trades ~87% of periods |
 
 ![Risk analysis](figs/risk_analysis.png)
@@ -102,7 +103,7 @@ degrades P&L smoothly to zero at ~£80/MWh of noise — a direct, monetised meas
 much the strategy leans on forecast quality.
 
 **3. The money is in the spikes.** Price-spike periods are 15% of the sample but generate
-~64% of realised P&L. The strategy is, in effect, a spike-capture engine.
+~63% of realised P&L. The strategy is, in effect, a spike-capture engine.
 
 **4. Fundamentals add little *short-term*.** Wind/gas/interconnector features barely move
 P&L over price/demand/time on these windows — the imbalance price is highly
@@ -114,7 +115,72 @@ lose money; decomposition showed the strategy correctly charges (is *paid* to co
 **positive realised cash**, and the apparent loss was transient inventory revaluation. A
 reminder that P&L attribution must separate realised from unrealised.
 
-## 5. Limitations
+**6. A more honest probability is not automatically a more profitable one.** Calibrating
+*P(trade pays)* works as intended (Brier and ECE improve out-of-sample), but sizing trades
+by it does **not** robustly beat the all-or-nothing edge gate — see §5.
+
+## 5. Calibrated probabilistic forecast & confidence sizing (issue #15)
+
+**What was built.** Two classifiers — *P(charging now pays net of costs)* and
+*P(discharging now pays net of costs)*, the realised counterparts of the two edges the
+decision layer computes — are calibrated (isotonic or sigmoid, chosen by Brier) and the
+calibrated probability scales trade volume through a `(p_min, p_full)` ramp.
+
+**Leakage control.** Base classifier fit on the *train* window only; calibration map fit
+on *validation* only (frozen base model); the ramp is tuned on the *second half* of
+validation using a map fitted on the *first half*; every window is purged of its last `h`
+labels (which would otherwise be built from prices in the next window). "No confidence
+sizing" is always a candidate, so validation is free to reject the idea. Test is never
+touched. (The same purge is now applied to the existing regressor fits, which is why the
+headline figures above moved by <1% versus the previous write-up.)
+
+**Calibration works — modestly.** Held-out test window (7,003 periods, h = 4):
+
+| side | method | Brier raw → calibrated | no-skill Brier | ECE raw → calibrated | AUC |
+|---|---|---|---|---|---|
+| charge | isotonic | 0.1855 → **0.1839** | 0.2286 | 0.040 → **0.024** | 0.77 |
+| discharge | isotonic | 0.2005 → **0.1971** | 0.2328 | 0.064 → **0.027** | 0.73 |
+
+Across the walk-forward, calibration improves Brier in **6 / 7** quarters (mean 0.1993 →
+0.1955; ECE 0.080 → 0.068). It is not uniform across sides, though: pooled over all
+30,762 walk-forward predictions the charge side improves clearly (Brier 0.2030 → 0.1920,
+ECE 0.107 → 0.024) while the discharge side gets slightly *worse* (0.1956 → 0.1990, ECE
+0.019 → 0.042) — its raw scores were already well calibrated, and a map fitted on a short
+recent window adds noise. The gain is real but small; AUC is essentially unchanged, as
+expected of a monotone map.
+
+![Reliability curves](figs/calibration_reliability.png)
+
+**Confidence sizing does not beat the heuristic.** Walk-forward, same forecast, sizing
+tuned only on pre-quarter history:
+
+| | P&L | capture of LP | mean Sharpe | worst-quarter drawdown | £/MWh |
+|---|---|---|---|---|---|
+| Heuristic (deployed) | **£126,165** | **56.1%** | **13.04** | 0.51% | 26.93 |
+| Calibrated confidence sizing (always on) | £120,439 | 53.5% | 12.65 | 0.47% | 28.43 |
+| …only where validation selects it | £119,828 | 53.3% | — | — | — |
+
+Confidence sizing wins on P&L in 2 / 7 quarters, on Sharpe in 3 / 7, on drawdown in 2 / 7.
+On the single tuned test window it is slightly *ahead* (£29,589 vs £28,796, drawdown
+0.32% vs 0.64%) — but validation did **not** select it there, so that is a result to
+report, not a result to claim. The uncalibrated-probability ablation (£29,029) sits in
+between, i.e. calibration itself helps the sizing a little.
+
+**Why.** (1) In 6 of 7 quarters validation's best ramp is the mildest one in the grid (a
+gate at p ≥ 0.2) or none at all: the edge gate has already removed the low-probability
+trades, so the probability carries little *extra* information at the margin. (2) The one
+time validation chose an aggressive gate (p ≥ 0.5, tuned on the weak 2024Q1 regime) it
+halved throughput in 2024Q2 and gave up £6.3k — a sizing rule tuned on a recent window
+inherits that window's regime. (3) Value per MWh rises (26.9 → 28.4) but volume falls
+more, and with costs this low, *volume at a positive edge* is what pays. Sizing down a
+positive-expectation trade only helps if it frees capacity for a better one, and a 2 MWh /
+1 MW battery cycling daily is rarely capacity-constrained in that way.
+
+**Verdict.** The heuristic stays deployed; `confidence=None` remains the default. The
+calibrated probabilities are kept as a forecast-quality diagnostic and as the input a
+stochastic / chance-constrained dispatch would need.
+
+## 6. Limitations
 
 - One battery configuration; £ figures scale with size/power.
 - Two years of one market (GB); results should be re-tested across more regimes.
@@ -122,12 +188,13 @@ reminder that P&L attribution must separate realised from unrealised.
   distribution; the horizon is fixed (tuned once, not per regime).
 - Backtest, not live: no real-time data latency, execution, or settlement reconciliation.
 
-## 6. Next steps
+## 7. Next steps
 
 1. **Robust/stochastic MPC** — respect forecast uncertainty (shrink far horizons, chance
    constraints) to close the ML→LP gap; the single biggest performance lever.
-2. **Probabilistic forecast calibration** — use *P(tradeable move)* with proper calibration
-   and size positions by confidence.
+2. ~~Probabilistic forecast calibration + confidence sizing~~ — done (§5): calibration
+   helps the probabilities, sizing by them does not beat the heuristic. The remaining idea
+   is to feed the calibrated distribution into a scenario-based LP rather than a sizing ramp.
 3. **Richer drivers + attribution** — solar, weather, outages, and SHAP to explain *why* a
    move is predicted.
 4. **Risk extensions** — VaR term structure and explicit extreme-scenario replays.
@@ -136,4 +203,4 @@ reminder that P&L attribution must separate realised from unrealised.
 
 *Reproduce: `pip install -r requirements.txt`, `python fetch_bmrs.py --from … --to …`, then
 `python backtest.py` (single window), `python robustness.py` (walk-forward), `python
-risk.py` (risk report). Pipeline plumbing is verified on synthetic data in `tests/`.*
+risk.py` (risk report), `python calibration.py` (reliability / Brier report). Pipeline plumbing is verified on synthetic data in `tests/`.*

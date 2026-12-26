@@ -55,3 +55,30 @@ def tradeable_move(df: pd.DataFrame, efficiency: float, edge_threshold: float,
     """
     edge = forward_arbitrage_edge(df, efficiency, horizon)
     return (edge > edge_threshold).astype(int)
+
+
+def forward_discharge_edge(df: pd.DataFrame, efficiency: float, horizon: int = 1):
+    """Mirror of ``forward_arbitrage_edge`` for the sell-now side: gross £/MWh from
+    discharging now and buying the energy back ``horizon`` ahead (paying the one-way
+    efficiency on the way back in). Positive => a sell-now/recharge-later opportunity."""
+    future_buy = df["SystemBuyPrice"].shift(-horizon)
+    return df["SystemSellPrice"] - future_buy / efficiency
+
+
+def profitable_trade(df: pd.DataFrame, efficiency: float, costs_per_mwh: float,
+                     horizon: int = 1, side: str = "charge") -> pd.Series:
+    """Classification target for confidence sizing: 1 if a trade on ``side`` opened now
+    would be profitable NET of ``costs_per_mwh`` once closed ``horizon`` periods ahead.
+
+    These are exactly the realised versions of the two edges ``decision.decide`` computes
+    from the forecast, so a calibrated classifier on this target answers "how likely is
+    the trade the heuristic is about to place to actually pay?". Rows whose forward price
+    is unknown are NaN (not 0), so callers must drop them rather than train on a fake label.
+    """
+    if side == "charge":
+        edge = forward_arbitrage_edge(df, efficiency, horizon)
+    elif side == "discharge":
+        edge = forward_discharge_edge(df, efficiency, horizon)
+    else:
+        raise ValueError(f"side must be 'charge' or 'discharge', got {side!r}")
+    return (edge > costs_per_mwh).astype(float).where(edge.notna())

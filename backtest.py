@@ -24,7 +24,8 @@ from strategy import model_requests
 from mpc import mpc_requests, diurnal_climatology
 from simulate import simulate
 from evaluate import evaluate
-from tuning import sweep
+from tuning import sweep, tune_confidence
+from calibration import evaluate_calibration, print_reports, purge
 from optimize import optimal_dispatch
 import benchmarks
 
@@ -54,9 +55,25 @@ def run():
         print(f"{r.horizon:>8}{r.size_scale:>12.0f}{r.total_pnl:>12,.0f}{r.sharpe:>9.2f}{r.n_trades:>8}")
     print(f"-> chosen: horizon={best.horizon}, size_scale={best.size_scale}\n")
 
-    # Final fit on train+validation at the chosen horizon; evaluate on test only.
-    fit_idx = train_idx.union(val_idx)
+    # Issue #15 — calibrated confidence sizing, tuned strictly inside train+validation:
+    # base classifiers on TRAIN, calibration map on the first half of VALIDATION, the
+    # probability->size ramp on the second half. Test is not touched.
     X = feats[cols]
+    tuned = tune_confidence(df, X, batt, trade, train_idx, val_idx, best.horizon,
+                            best.size_scale)
+    print(f"Confidence-sizing sweep (validation 2nd half, {tuned.tune_periods} periods; "
+          f"heuristic baseline £{tuned.baseline_pnl:,.0f}):")
+    print(f"{'p_min':>8}{'p_full':>8}{'val P&L £':>12}{'Sharpe':>9}{'MaxDD':>8}{'trades':>8}{'MWh':>8}")
+    for r in tuned.rows[:8]:
+        pm, pf = (f"{r.confidence.p_min:.1f}", f"{r.confidence.p_full:.1f}") \
+            if r.confidence else ("-", "-")
+        print(f"{pm:>8}{pf:>8}{r.total_pnl:>12,.0f}{r.sharpe:>9.2f}{r.max_drawdown:>8.2%}"
+              f"{r.n_trades:>8}{r.throughput_mwh:>8,.0f}")
+    print(f"-> validation selects: {tuned.selected or 'NO confidence sizing (heuristic)'}; "
+          f"best active ramp: {tuned.best_active}\n")
+
+    # Final fit on train+validation at the chosen horizon; evaluate on test only.
+    fit_idx = purge(train_idx.union(val_idx), best.horizon)   # no label reaches into test
     y_change = forward_price_change(df, best.horizon)
     y_move = tradeable_move(df, batt.efficiency_one_way, 0.0, best.horizon)
     fit_valid = fit_idx[y_change.loc[fit_idx].notna()]
@@ -86,9 +103,19 @@ def run():
 
     df_test = df.loc[test_idx]
     ssp, sbp = df_test["SystemSellPrice"], df_test["SystemBuyPrice"]
+    p_cal = tuned.model.predict(X.loc[test_idx])
+    p_raw = tuned.model.predict(X.loc[test_idx], calibrated=False)
+    conf = tuned.best_active
+    tag = "val-selected" if tuned.selected == conf else "NOT val-selected"
     strategies = {
         "ML forecast (myopic heuristic)": model_requests(reg, X.loc[test_idx], df_test, batt, trade,
                                               size_scale=best.size_scale),
+        f"ML + calibrated conf. sizing ({tag})": model_requests(
+            reg, X.loc[test_idx], df_test, batt, trade, size_scale=best.size_scale,
+            prob_charge=p_cal[0], prob_discharge=p_cal[1], confidence=conf),
+        "ML + RAW-prob sizing (ablation)": model_requests(
+            reg, X.loc[test_idx], df_test, batt, trade, size_scale=best.size_scale,
+            prob_charge=p_raw[0], prob_discharge=p_raw[1], confidence=conf),
         "MPC (plain, decay=1.0)": mpc_requests(path_model, X.loc[test_idx], df_test,
                                               batt, trade, MPC_WINDOW, MPC_REPLAN),
         f"MPC (robust, decay={best_decay})": mpc_requests(path_model, X.loc[test_idx], df_test,
@@ -101,11 +128,16 @@ def run():
     }
 
     print(f"Test periods: {len(test_idx)}   P(tradeable move) AUC: {auc:.3f}\n")
-    print(f"{'strategy':<34}{'P&L £':>12}{'£/MWh':>10}{'Sharpe':>9}{'MaxDD':>8}{'VaR95':>10}")
+    print(f"{'strategy':<46}{'P&L £':>12}{'£/MWh':>10}{'Sharpe':>9}{'MaxDD':>8}{'VaR95':>10}{'MWh':>8}")
     for name, req in strategies.items():
         m = evaluate(simulate(req, ssp, sbp, batt, trade), batt)
-        print(f"{name:<34}{m.total_pnl:>12,.0f}{m.gross_value_per_mwh:>10.2f}"
-              f"{m.sharpe_annualised:>9.2f}{m.max_drawdown:>8.2%}{m.var_95_per_period:>10,.0f}")
+        print(f"{name:<46}{m.total_pnl:>12,.0f}{m.gross_value_per_mwh:>10.2f}"
+              f"{m.sharpe_annualised:>9.2f}{m.max_drawdown:>8.2%}{m.var_95_per_period:>10,.0f}"
+              f"{m.throughput_mwh:>8,.0f}")
+
+    reports, _ = evaluate_calibration(tuned.model, df, X, batt, trade, test_idx, best.horizon)
+    print_reports(reports, "\nCalibration of P(trade pays net of costs) on the test window "
+                           "(clf fit on train, map fit on validation):")
 
     print("\nTop forecast drivers (Stage 2 attribution):")
     print(feature_importances(reg, cols).head(8).to_string())

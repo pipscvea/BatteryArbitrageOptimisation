@@ -255,3 +255,175 @@ def test_confidence_sizing_is_monotonic_and_capped():
     assert 0.0 < weak.request_kwh < strong.request_kwh <= full + 1e-9
     # size_scale=0 restores all-or-nothing at full power.
     assert decide(20.0, 50.0, 51.0, BATT, TRADE, size_scale=0.0).request_kwh == full
+
+
+# --- Issue #15: calibrated probabilistic forecasting + confidence sizing -----------------
+
+def _calibration_fixture(days=40, seed=7, horizon=4):
+    from features import active_feature_columns
+    df = make_market(days=days, seed=seed)
+    # Extra noise so the classification problem is not trivially separable.
+    rng = np.random.default_rng(seed)
+    df["SystemSellPrice"] += rng.normal(0, 12, len(df))
+    df["SystemBuyPrice"] = df["SystemSellPrice"] + 1.0
+    feats = build_features(df)
+    X = feats[active_feature_columns(feats)]
+    idx = X.index[X.notna().all(axis=1)]
+    a, b = int(len(idx) * 0.5), int(len(idx) * 0.75)
+    return df, X, idx[:a], idx[a:b], idx[b:], horizon
+
+
+def test_profitable_trade_labels_are_forward_only_and_nan_at_the_tail():
+    """The confidence target only looks forward, and unknown futures are NaN (not 0)."""
+    from labels import profitable_trade
+    df = make_market(days=10)
+    for side in ("charge", "discharge"):
+        y = profitable_trade(df, BATT.efficiency_one_way, 2.5, horizon=4, side=side)
+        assert y.iloc[-4:].isna().all() and y.iloc[:-4].notna().all()
+        assert set(y.dropna().unique()) <= {0.0, 1.0}
+        # Changing the PAST must not change a label; changing the future must be able to.
+        past = df.copy()
+        past.iloc[:100] += 500.0
+        y_past = profitable_trade(past, BATT.efficiency_one_way, 2.5, horizon=4, side=side)
+        pd.testing.assert_series_equal(y.iloc[100:], y_past.iloc[100:])
+    with pytest.raises(ValueError):
+        profitable_trade(df, 0.95, 2.5, side="sideways")
+
+
+def test_calibration_improves_brier_on_a_held_out_slice():
+    """A deliberately miscalibrated base model — a shallow, class-balanced forest on a rare
+    event, whose vote share sits far above the true frequency — must have its Brier score
+    and ECE improved on a LATER, unseen slice by a map fitted on validation only."""
+    from calibration import calibration_report, fit_calibrator, positive_proba
+    from forecasting import fit_classifier
+    from labels import profitable_trade
+    df, X, fit_idx, cal_idx, test_idx, h = _calibration_fixture()
+    y = profitable_trade(df, BATT.efficiency_one_way, 20.0, h, "charge")   # ~15% base rate
+    fi, ci, ti = fit_idx[:-h], cal_idx[:-h], test_idx[:-h]
+    clf = fit_classifier(X.loc[fi], y.loc[fi].astype(int), max_depth=3)
+    p_raw = positive_proba(clf, X.loc[ti])
+    assert p_raw.mean() > 1.5 * y.loc[ti].mean()        # raw scores overstate the event
+    for method in ("isotonic", "sigmoid"):
+        cal = fit_calibrator(clf, X.loc[ci], y.loc[ci], method)
+        r = calibration_report(y.loc[ti], p_raw, positive_proba(cal, X.loc[ti]))
+        assert r.brier_cal < 0.8 * r.brier_raw, (method, r)
+        assert r.ece_cal < 0.5 * r.ece_raw, (method, r)
+        assert r.brier_cal < r.brier_base_rate          # and it has real skill
+    with pytest.raises(ValueError):
+        fit_calibrator(clf, X.loc[ci], y.loc[ci], "platt-ish")
+
+
+def test_calibration_report_and_reliability_curve_are_coherent():
+    """End-to-end two-sided model: reports are well-formed, the reliability table accounts
+    for every scored row, and calibration never materially damages a decent base model."""
+    from calibration import evaluate_calibration, expected_calibration_error, fit_confidence_model
+    df, X, fit_idx, cal_idx, test_idx, h = _calibration_fixture()
+    model = fit_confidence_model(df, X, BATT, TRADE, fit_idx, cal_idx, h)
+    reports, curves = evaluate_calibration(model, df, X, BATT, TRADE, test_idx, h)
+    assert set(reports) == {"charge", "discharge"}
+    for side, r in reports.items():
+        assert r.n == len(test_idx) - h and r.method in ("isotonic", "sigmoid")
+        assert r.brier_cal <= r.brier_raw + 0.01, (side, r)
+        assert r.brier_cal < r.brier_base_rate
+        for c in curves[side].values():
+            assert c["count"].sum() == r.n
+            vals = c[["mean_predicted", "observed"]].to_numpy()
+            assert vals.min() >= 0.0 and vals.max() <= 1.0
+    # ECE is 0 for a perfectly calibrated forecast and large for a confidently wrong one.
+    y = np.array([0, 1] * 50)
+    assert expected_calibration_error(y, np.full(100, 0.5)) < 1e-12
+    assert expected_calibration_error(y, np.full(100, 0.99)) > 0.4
+
+
+def test_calibration_never_refits_the_base_model_or_sees_later_data():
+    """No leakage: (1) the calibrator leaves the base classifier untouched, (2) windows
+    must be chronological, (3) corrupting everything AFTER the calibration window cannot
+    change a single calibrated probability."""
+    from calibration import fit_confidence_model, purge
+    df, X, fit_idx, cal_idx, test_idx, h = _calibration_fixture()
+    model = fit_confidence_model(df, X, BATT, TRADE, fit_idx, cal_idx, h, method="isotonic")
+
+    for sm in model.sides.values():
+        frozen = sm.calibrated.calibrated_classifiers_[0].estimator.estimator
+        assert frozen is sm.clf                       # same fitted object, not a refit
+
+    with pytest.raises(ValueError):                   # overlapping / reversed windows
+        fit_confidence_model(df, X, BATT, TRADE, cal_idx, fit_idx, h)
+    assert len(purge(fit_idx, h)) == len(fit_idx) - h
+
+    df2, X2 = df.copy(), X.copy()
+    df2.loc[test_idx, ["SystemSellPrice", "SystemBuyPrice"]] *= -3.0   # scramble the future
+    model2 = fit_confidence_model(df2, X2, BATT, TRADE, fit_idx, cal_idx, h, method="isotonic")
+    probe = X.loc[cal_idx[:200]]
+    for a, b in zip(model.predict(probe), model2.predict(probe)):
+        pd.testing.assert_series_equal(a, b)
+
+
+def test_confidence_sizing_is_monotone_in_probability_and_feasible():
+    """Volume is non-decreasing in the calibrated probability, never exceeds full power,
+    hits zero below the floor, and the default (no confidence) is unchanged."""
+    from decision import ConfidenceSizing
+    full = BATT.max_energy_per_period_kwh
+    conf = ConfidenceSizing(p_min=0.3, p_full=0.8)
+    probs = np.linspace(0.0, 1.0, 41)
+
+    charge = [decide(80.0, 50.0, 51.0, BATT, TRADE, prob_charge=p, prob_discharge=0.0,
+                     confidence=conf).request_kwh for p in probs]
+    assert all(b >= a - 1e-12 for a, b in zip(charge, charge[1:]))
+    assert charge[0] == 0.0 and abs(charge[-1] - full) < 1e-9
+    assert max(charge) <= full + 1e-9 and min(charge) >= 0.0
+
+    discharge = [decide(-80.0, 50.0, 51.0, BATT, TRADE, prob_charge=0.0, prob_discharge=p,
+                        confidence=conf).request_kwh for p in probs]
+    assert all(b <= a + 1e-12 for a, b in zip(discharge, discharge[1:]))   # more negative
+    assert discharge[0] == 0.0 and abs(discharge[-1] + full) < 1e-9
+
+    # A pure gate (p_full == p_min) is all-or-nothing; NaN probability never trades.
+    gate = ConfidenceSizing(0.5, 0.5)
+    assert decide(80.0, 50.0, 51.0, BATT, TRADE, prob_charge=0.49, prob_discharge=0.0,
+                  confidence=gate).request_kwh == 0.0
+    assert decide(80.0, 50.0, 51.0, BATT, TRADE, prob_charge=0.5, prob_discharge=0.0,
+                  confidence=gate).request_kwh == full
+    assert conf.fraction(float("nan")) == 0.0
+    # Probability can only shrink a trade; it cannot open one the edge gate rejected.
+    assert decide(0.01, 50.0, 51.0, BATT, TRADE, prob_charge=1.0, prob_discharge=1.0,
+                  confidence=conf).request_kwh == 0.0
+    # Without a confidence spec behaviour is exactly the legacy all-or-nothing rule.
+    assert decide(80.0, 50.0, 51.0, BATT, TRADE).request_kwh == full
+    with pytest.raises(ValueError):
+        decide(80.0, 50.0, 51.0, BATT, TRADE, confidence=conf)
+
+
+def test_confidence_tuning_stays_inside_pre_test_history_and_is_feasible():
+    """tune_confidence only ever uses the fit + validation windows, the no-confidence
+    baseline is always a candidate, and the resulting dispatch respects every limit."""
+    from strategy import model_requests
+    from forecasting import fit_regressor
+    from tuning import tune_confidence
+    df, X, fit_idx, cal_idx, test_idx, h = _calibration_fixture()
+    tuned = tune_confidence(df, X, BATT, TRADE, fit_idx, cal_idx, h)
+    assert any(r.confidence is None for r in tuned.rows)
+    assert tuned.rows[0].total_pnl >= tuned.baseline_pnl - 1e-9   # selection >= baseline
+    assert tuned.best_active is not None
+
+    # Scrambling the test window must not change what tuning selects (no test leakage).
+    df2 = df.copy()
+    df2.loc[test_idx, ["SystemSellPrice", "SystemBuyPrice"]] *= -3.0
+    tuned2 = tune_confidence(df2, X, BATT, TRADE, fit_idx, cal_idx, h)
+    assert tuned2.selected == tuned.selected and tuned2.best_active == tuned.best_active
+
+    y = forward_price_change(df, h)
+    reg = fit_regressor(X.loc[fit_idx[:-h]], y.loc[fit_idx[:-h]])
+    pc, pd_ = tuned.model.predict(X.loc[test_idx])
+    assert ((pc >= 0) & (pc <= 1) & (pd_ >= 0) & (pd_ <= 1)).all()
+    dft = df.loc[test_idx]
+    req = model_requests(reg, X.loc[test_idx], dft, BATT, TRADE,
+                         prob_charge=pc, prob_discharge=pd_, confidence=tuned.best_active)
+    plain = model_requests(reg, X.loc[test_idx], dft, BATT, TRADE)
+    assert req.abs().max() <= BATT.max_energy_per_period_kwh + 1e-9
+    assert (req.abs() <= plain.abs() + 1e-9).all()          # confidence only scales down
+    assert (np.sign(req[req != 0]) == np.sign(plain[req != 0])).all()   # never flips side
+    res = simulate(req, dft["SystemSellPrice"], dft["SystemBuyPrice"], BATT, TRADE)
+    soc = np.array(res.soc_kwh)
+    assert soc.min() >= BATT.capacity_kwh * BATT.soc_min - 1e-6
+    assert soc.max() <= BATT.capacity_kwh * BATT.soc_max + 1e-6

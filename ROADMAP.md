@@ -24,7 +24,11 @@ Status: `labels.py` defines forward-looking targets incl. a probabilistic
 `tradeable_move` classifier target. Regression + directional targets implemented.
 The forecast **horizon is tuned on a validation window** (`tuning.py`) — a battery
 arbitrages the daily swing, so h=1 is the wrong lever; the sweep selects it by
-commercial P&L. Probabilistic calibration is the next extension.
+commercial P&L. **Probabilistic calibration is done** (`calibration.py`, issue #15):
+P(charge pays) / P(discharge pays) classifiers are calibrated on validation only
+(isotonic/sigmoid on a frozen base model) and reported with reliability curves, Brier and
+ECE. Out-of-sample Brier improves in 6/7 walk-forward quarters (0.199 → 0.196) — a real
+but small gain, because the raw forest was already close to calibrated.
 
 ### 2. Identify market drivers
 Make it Market Analysis & Trading, not generic ML. Candidate drivers:
@@ -44,8 +48,9 @@ Not `forecast = £X/MWh`, but `forecast distribution → expected opportunity �
 subject to: capacity, SoC, charge/discharge efficiency, max power, degradation cost,
 transaction cost, min/max SoC, and (ideally) forecast uncertainty.
 
-Status: `decision.py` (heuristic edge-vs-cost policy, with confidence-proportional
-trade sizing) + `simulate.py` (enforces all listed constraints). Horizon and sizing are
+Status: `decision.py` (heuristic edge-vs-cost policy, with edge-proportional and
+**calibrated-probability** trade sizing — `ConfidenceSizing`, tuned on validation by
+`tuning.tune_confidence`) + `simulate.py` (enforces all listed constraints). Horizon and sizing are
 tuned on validation. `optimize.py` adds a **perfect-foresight LP dispatch** (HiGHS) that
 respects every constraint — the **true upper bound**. Across 2 years the tuned ML policy
 captures **56% of the LP optimum** (vs 72% of the weaker myopic reference). `mpc.py` adds
@@ -59,6 +64,11 @@ toward the *climatology* stops the bleeding but still does not beat plain MPC �
 selects `decay=1.0`. Conclusion: at this forecast quality, horizon-trust robustification
 does **not** close the gap; the real levers are a better/calibrated forecast or a
 **chance-constrained / scenario-based stochastic** LP over a forecast *distribution*.
+Confidence sizing was the cheap version of "respect the uncertainty" and is an honest
+negative: over the 7-quarter walk-forward it earns £120k vs the heuristic's £126k (53.5%
+vs 56.1% capture), validation rejects it in 6/7 quarters, and the one quarter it was
+selected it lost £6.3k out-of-sample. The edge gate already filters the low-probability
+trades, so the probability adds little at the margin; the heuristic stays the default.
 
 ### 4. Measure the commercial outcome
 Aim to be able to say: "Backtested across X months, £X/MWh average gross value,
@@ -91,7 +101,7 @@ to zero at ~£80/MWh forecast noise. Still to add: VaR term structure, extreme-s
 - No live/real performance numbers — the CSVs (`SystemSellAndBuyPrices/`,
   `RollingSystemDemand/`) are not in the repo. Everything is verified on synthetic data.
 - Fundamental driver data (wind/solar/gas/carbon/weather) not yet sourced → Stage 2 hooks only.
-- Probabilistic forecast calibration, optimisation-based dispatch, VaR stress suite: planned.
+- VaR stress suite, scenario-based stochastic dispatch: planned.
 
 ## Anti-goal
 Not "I trained XGBoost/LSTM/Transformer to predict prices with 97% accuracy."

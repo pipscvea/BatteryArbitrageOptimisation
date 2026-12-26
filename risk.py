@@ -156,7 +156,8 @@ def run():
     cut = int(len(valid_idx) * TRAIN_FRAC)
     train_idx, test_idx = valid_idx[:cut], valid_idx[cut:]
     y = forward_price_change(df, HORIZON)
-    tr = train_idx[y.loc[train_idx].notna()]
+    tr = train_idx[:-HORIZON]            # purge: labels must not reach into test
+    tr = tr[y.loc[tr].notna()]
 
     model = fit_regressor(X.loc[tr], y.loc[tr])
     df_test = df.loc[test_idx]
