@@ -43,7 +43,14 @@
              background: var(--page); padding: 8px 0; z-index: 5; border-bottom: 1px solid var(--line); }
   nav.tabs a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 6px; font-weight: 600; font-size: 13px; }
   nav.tabs a:hover, nav.tabs a:focus-visible { background: var(--soft); color: var(--ink); }
-  section { margin-top: 30px; scroll-margin-top: 56px; }
+  nav.tabs a[aria-current="page"] { background: var(--surface); color: var(--teal); box-shadow: inset 0 0 0 1px var(--teal); }
+  /* One page at a time: each section is a page, chosen by the URL hash (#market, #risk …). */
+  section { margin-top: 22px; display: none; }
+  section.active { display: block; }
+  .pager { display: flex; justify-content: space-between; gap: 12px; margin-top: 22px; }
+  .pager a { color: var(--teal); text-decoration: none; font-weight: 600; font-size: 13px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+  .pager a:hover, .pager a:focus-visible { background: var(--soft); }
+  .pager span { flex: 1; }
   section > .head { border-top: 1.5px solid var(--teal); padding-top: 10px; margin-bottom: 12px; }
   .grid { display: grid; gap: 14px; }
   .g2 { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
@@ -312,12 +319,13 @@ function barChart(host, cfg) {
 }
 
 // ---------- layout helpers ----------
-const renders = [];
+const renders = [], pages = [];
+let building = null;                        // id of the page whose cards are being created
 function card(title, sub, draw, opts = {}) {
   const c = $("div", { class: "card" }, $("h3", { text: title }), sub ? $("div", { class: "sub", text: sub }) : null);
   if (opts.legend) c.append(legend(opts.legend));
   const host = $("div"); c.append(host);
-  renders.push(() => draw(host));
+  renders.push({ page: building, draw: () => draw(host) });
   if (opts.table) c.append(tableView(opts.table));
   if (opts.note) c.append($("div", { class: "note", text: opts.note }));
   return c;
@@ -325,11 +333,27 @@ function card(title, sub, draw, opts = {}) {
 function tile(label, value, foot, hero) {
   return $("div", { class: "card tile" + (hero ? " hero" : "") }, $("div", { class: "label", text: label }), $("div", { class: "value", text: value }), foot ? $("div", { class: "foot", text: foot }) : null);
 }
-function section(id, eyebrow, title, lede) {
-  const s = $("section", { id }, $("div", { class: "head" }, $("div", { class: "eyebrow", text: eyebrow }), $("h2", { text: title }), lede ? $("p", { class: "lede", text: lede }) : null));
+const TAB = { live: "Live", overview: "Overview", market: "Market data", performance: "Performance", capture: "Profit capture", forecast: "Forecasting", risk: "Risk" };
+function section(id, eyebrow, title, lede, tab = TAB[id]) {
+  const s = $("section", { id: "page-" + id, "aria-labelledby": "h-" + id }, $("div", { class: "head" }, $("div", { class: "eyebrow", text: eyebrow }), $("h2", { id: "h-" + id, text: title }), lede ? $("p", { class: "lede", text: lede }) : null));
   document.getElementById("main").append(s);
-  document.getElementById("nav").append($("a", { href: "#" + id, text: title }));
+  const link = $("a", { href: "#" + id, text: tab || title });
+  document.getElementById("nav").append(link);
+  pages.push({ id, title: tab || title, el: s, link }); building = id;
   return s;
+}
+// Show the page named by the URL hash (first page if none / unknown) and draw its charts.
+// Charts are drawn only while their page is visible, so they size to their real width.
+function showPage() {
+  const want = location.hash.slice(1), i = Math.max(0, pages.findIndex(p => p.id === want)), cur = pages[i];
+  if (!cur) return;
+  pages.forEach(p => { const on = p === cur; p.el.classList.toggle("active", on); if (on) p.link.setAttribute("aria-current", "page"); else p.link.removeAttribute("aria-current"); });
+  document.title = cur.title + " — Battery arbitrage dashboard";
+  renders.filter(r => r.page === cur.id).forEach(r => r.draw());
+}
+function addPagers() {
+  pages.forEach((p, i) => { const prev = pages[i - 1], next = pages[i + 1];
+    p.el.append($("div", { class: "pager" }, prev ? $("a", { href: "#" + prev.id, text: "← " + prev.title }) : $("span"), next ? $("a", { href: "#" + next.id, text: next.title + " →" }) : $("span"))); });
 }
 const grid = (cls, ...kids) => $("div", { class: "grid " + cls }, ...kids);
 const stride = (n, max) => Math.max(1, Math.ceil(n / max));
@@ -536,10 +560,11 @@ if (D.history) renderHistory(D.history);
 if (!D.live && !D.history) document.getElementById("main").append($("p", { text: "No data: run the builder with market CSVs present, or with --live." }));
 document.getElementById("foot").textContent = "Built by dashboard.py from real Elexon BMRS data — every figure is computed by the pipeline at build time; nothing is hand-entered. " +
   "Backtest, not live trading: no execution latency, settlement reconciliation or market impact.";
-const redraw = () => renders.forEach(r => r());
-redraw();                                   // first draw happens once cards are in the DOM (real widths)
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
-let rz, lastW = innerWidth; addEventListener("resize", () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rz); rz = setTimeout(redraw, 150); });
+addPagers();
+showPage();                                 // first draw happens once cards are in the DOM (real widths)
+addEventListener("hashchange", () => { showPage(); scrollTo(0, 0); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", showPage);
+let rz, lastW = innerWidth; addEventListener("resize", () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rz); rz = setTimeout(showPage, 150); });
 </script>
 </body>
 </html>
