@@ -199,5 +199,5 @@ fetch the data with `fetch_bmrs.py` and re-run `backtest.py`, `robustness.py`, `
 and `calibration.py` to reproduce every number. Tests use synthetic data only and verify
 the plumbing, not the performance.
 
-The legacy 40 MB `refined_model1_*.joblib` predates the refactor and is incompatible
-with the current features — retrain with `training.py`.
+No trained model is committed: `training.py` fits and saves the forecast models locally
+(`*.joblib` is gitignored), and the reports refit from the data on every run.
