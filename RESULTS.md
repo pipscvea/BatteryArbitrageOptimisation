@@ -142,8 +142,12 @@ headline figures above moved by <1% versus the previous write-up.)
 | discharge | isotonic | 0.2005 → **0.1971** | 0.2328 | 0.064 → **0.027** | 0.73 |
 
 Across the walk-forward, calibration improves Brier in **6 / 7** quarters (mean 0.1993 →
-0.1955; ECE 0.080 → 0.068). The raw forest was already fairly well calibrated, so the
-gain is real but small; AUC is unchanged, as expected of a monotone map.
+0.1955; ECE 0.080 → 0.068). It is not uniform across sides, though: pooled over all
+30,762 walk-forward predictions the charge side improves clearly (Brier 0.2030 → 0.1920,
+ECE 0.107 → 0.024) while the discharge side gets slightly *worse* (0.1956 → 0.1990, ECE
+0.019 → 0.042) — its raw scores were already well calibrated, and a map fitted on a short
+recent window adds noise. The gain is real but small; AUC is essentially unchanged, as
+expected of a monotone map.
 
 ![Reliability curves](figs/calibration_reliability.png)
 
