@@ -107,6 +107,7 @@ python robustness.py   # expanding-window walk-forward across every quarter (+ p
 python risk.py         # Stage 5 risk report: tail metrics, forecast-error sensitivity, regime stress
 python calibration.py  # reliability curve + Brier/ECE of P(trade pays), raw vs calibrated (+ plot in figs/)
 python docs/build_report.py  # render the "How it works" PDF from figs/ into docs/
+python dashboard.py    # build the self-contained performance dashboard -> outputs/dashboard.html
 pytest -q              # verify the pipeline on synthetic data (no CSVs needed)
 ```
 
@@ -127,6 +128,56 @@ heuristic against **calibrated confidence sizing** (`decision.ConfidenceSizing`,
 validation by `tuning.tune_confidence`). Result on 2023–24: calibration improves the
 probabilities, but confidence sizing does not beat the heuristic — see
 [RESULTS.md](RESULTS.md) §5. It is therefore off by default (`confidence=None`).
+
+## Performance dashboard
+
+`dashboard.py` builds **one self-contained HTML file** (`outputs/dashboard.html`: inline
+data, inline SVG charts, no network dependencies) from real pipeline runs — it calls
+`robustness.walk_forward`, `risk.compute` and the calibration code directly, so no figure
+on the page is hand-entered.
+
+```bash
+python dashboard.py                      # historical panels from the market CSVs
+python dashboard.py --live               # + live view from the latest BMRS periods
+python dashboard.py --live --every 30    # scheduled mode: regenerate every 30 minutes
+python dashboard.py --live --skip-history  # live view only (no CSVs needed)
+```
+
+Panels: **historical market data** (price, demand, wind / gas / interconnector, with a
+date-range filter) · **historical performance** (cumulative P&L, per-quarter bars vs the
+LP optimum, myopic reference and naive baseline) · **profit capture** vs the LP optimum
+(per quarter, aggregate, distance-to-ceiling) · **forecasting metrics** (forecast vs
+realised, reliability / Brier / AUC of the calibrated *P(trade pays)*, and a **near-term
+expected £** over the next 1–24 h with a 10–90% band) · **risk** (P&L distribution with
+VaR / CVaR, drawdown, forecast-error sensitivity, regime attribution). Every chart has a
+hover read-out and a data-table view, and the page follows the light / dark system theme.
+
+The near-term expectation is empirical, not modelled: for the latest state (forecast
+quantile bin × 6-hour block of the day) it reports the mean and spread of the P&L the
+strategy *actually* earned over the following N hours in every earlier out-of-sample
+period that was in the same state.
+
+**Live mode** fetches the last 120 days from BMRS (cached under `LiveData/`, only the most
+recent days are re-fetched), fits the forecast on everything before the last 30 days,
+replays the deployed heuristic over those 30 days out-of-sample, and shows the last 72
+hours hour by hour: running P&L vs the hindsight LP optimum and the naive rule, the
+current decision, state of charge, realised vs expected edge, and rolling 24-hour capture.
+`--every N` keeps regenerating the file (the page reloads itself on the same interval);
+or schedule single runs yourself, e.g. cron:
+
+```
+*/30 * * * *  cd /path/to/repo && .venv/bin/python dashboard.py --live >> outputs/dashboard.log 2>&1
+```
+
+Caveat, also printed on the page: live mode uses BMRS **outturn** data. Prices and demand
+for a settlement period are published only after it ends, so "now" is the last period
+with complete data and not every input was available at the decision instant — it is a
+near-real-time replay, not an execution record.
+
+The historical block is slow (it runs the full walk-forward) and is cached in
+`outputs/history_cache.json`, keyed on the data, config and pipeline code; `--rebuild`
+forces a recompute. `outputs/` and `LiveData/` are gitignored — commit the builder, never
+the output.
 
 ## Configuration
 - `BatteryConfig.yaml` — capacity/power/efficiency/SoC limits/degradation (consistent kWh & kW).

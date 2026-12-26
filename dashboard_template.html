@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--__REFRESH__-->
+<title>Battery arbitrage — performance dashboard</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f4f7f6; --surface: #ffffff; --soft: #eef3f1;
+    --ink: #14201d; --muted: #5a6a64; --line: #dce3df; --axis: #b9c4bf;
+    --teal: #0b6b5f;
+    --s1: #008573; --s2: #f47230; --s3: #257de0; --s4: #f2a600; --s5: #6a4ce2;
+    --good: #006c10; --bad: #b3261e; --band: rgba(0,133,115,.14);
+    --shadow: 0 1px 2px rgba(20,32,29,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0b100f; --surface: #121a18; --soft: #1a2522;
+      --ink: #e9f0ed; --muted: #9aaaa4; --line: #26332f; --axis: #3b4b46;
+      --teal: #3fbfad;
+      --s1: #1fa391; --s2: #e76624; --s3: #338ced; --s4: #d28e05; --s5: #9887ef;
+      --good: #53c556; --bad: #f2867f; --band: rgba(31,163,145,.20);
+      --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 28px 20px 60px; }
+  header.top { border-top: 3px solid var(--teal); padding-top: 14px; margin-bottom: 8px; }
+  .eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--teal); }
+  h1 { font-size: 26px; line-height: 1.2; margin: 2px 0 6px; text-wrap: balance; }
+  h2 { font-size: 18px; margin: 0 0 2px; }
+  h3 { font-size: 14px; margin: 0 0 2px; }
+  p { margin: 0 0 8px; }
+  .lede, .sub, .note { color: var(--muted); }
+  .sub { font-size: 12.5px; margin-bottom: 8px; }
+  .note { font-size: 12.5px; }
+  nav.tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 16px 0 6px; position: sticky; top: 0;
+             background: var(--page); padding: 8px 0; z-index: 5; border-bottom: 1px solid var(--line); }
+  nav.tabs a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 6px; font-weight: 600; font-size: 13px; }
+  nav.tabs a:hover, nav.tabs a:focus-visible { background: var(--soft); color: var(--ink); }
+  section { margin-top: 30px; scroll-margin-top: 56px; }
+  section > .head { border-top: 1.5px solid var(--teal); padding-top: 10px; margin-bottom: 12px; }
+  .grid { display: grid; gap: 14px; }
+  .g2 { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+  .g3 { grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
+  @media (max-width: 520px) { .g2, .g3 { grid-template-columns: 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+          padding: 14px 16px 12px; box-shadow: var(--shadow); min-width: 0; }
+  .tiles { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  .tile .label { color: var(--muted); font-size: 12.5px; }
+  .tile .value { font-size: 24px; font-weight: 650; line-height: 1.25; }
+  .tile.hero .value { font-size: 52px; line-height: 1.05; }
+  .tile .foot { color: var(--muted); font-size: 12px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 2px; font-size: 12.5px; color: var(--muted); }
+  .legend span.k { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; }
+  .legend i.box { height: 10px; width: 10px; border-radius: 2px; }
+  .legend i.dash { background: repeating-linear-gradient(90deg, var(--muted) 0 5px, transparent 5px 8px) !important; height: 2px; }
+  .chart { position: relative; width: 100%; }
+  .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .chart text { font: 11px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--muted); font-variant-numeric: tabular-nums; }
+  .tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--line);
+         border-radius: 8px; padding: 7px 9px; font-size: 12px; box-shadow: 0 4px 14px rgba(20,32,29,.16);
+         min-width: 120px; max-width: 280px; z-index: 4; display: none; }
+  .tip .t { color: var(--muted); margin-bottom: 3px; }
+  .tip .r { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .tip .r i { width: 12px; height: 3px; border-radius: 2px; flex: none; }
+  .tip .r b { font-weight: 650; margin-left: auto; padding-left: 10px; font-variant-numeric: tabular-nums; }
+  .tip .r span { color: var(--muted); }
+  details.tbl { margin-top: 6px; font-size: 12px; }
+  details.tbl summary { cursor: pointer; color: var(--muted); width: fit-content; }
+  .scroll { overflow: auto; max-height: 260px; border: 1px solid var(--line); border-radius: 6px; margin-top: 6px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 4px 9px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { position: sticky; top: 0; background: var(--soft); color: var(--muted); font-weight: 600; }
+  table.big { font-size: 13px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 12px; }
+  .filters button, .filters input { font: inherit; font-size: 12.5px; color: var(--ink); background: var(--surface);
+          border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+  .filters button { cursor: pointer; }
+  .filters button:hover { background: var(--soft); }
+  .filters button[aria-pressed="true"] { border-color: var(--teal); color: var(--teal); font-weight: 650; }
+  .filters label { color: var(--muted); font-size: 12.5px; margin-left: 6px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 999px;
+          padding: 2px 10px; font-size: 12.5px; font-weight: 650; background: var(--soft); }
+  .callout { background: var(--soft); border-left: 3px solid var(--teal); border-radius: 6px; padding: 9px 12px; font-size: 13px; }
+  .pos { color: var(--good); } .neg { color: var(--bad); }
+  footer { margin-top: 36px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+  code { font-size: 12px; background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="eyebrow">Battery energy storage · GB imbalance market</div>
+    <h1>Battery arbitrage — performance dashboard</h1>
+    <p class="lede" id="lede"></p>
+  </header>
+  <nav class="tabs" id="nav" aria-label="Sections"></nav>
+  <main id="main"></main>
+  <footer id="foot"></footer>
+</div>
+<script type="application/json" id="data">/*__DATA__*/</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = (tag, attrs, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+};
+const NS = "http://www.w3.org/2000/svg";
+const S = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v); return e; };
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C = { ml: "--s1", lp: "--s2", myopic: "--s3", naive: "--s4", conf: "--s5" };
+
+// ---------- formatting ----------
+const gbp = (v, d = 0) => v == null || !isFinite(v) ? "–" : (v < 0 ? "−£" : "£") + Math.abs(v).toLocaleString("en-GB", { maximumFractionDigits: d, minimumFractionDigits: d });
+const gbpK = v => v == null || !isFinite(v) ? "–" : Math.abs(v) >= 10000 ? (v < 0 ? "−£" : "£") + (Math.abs(v) / 1000).toLocaleString("en-GB", { maximumFractionDigits: 0 }) + "K" : gbp(v);
+const num = (v, d = 0) => v == null || !isFinite(v) ? "–" : v.toLocaleString("en-GB", { maximumFractionDigits: d, minimumFractionDigits: d });
+const pct = (v, d = 0) => v == null || !isFinite(v) ? "–" : (v * 100).toFixed(d) + "%";
+const dt = (ms, withTime) => new Date(ms).toLocaleString("en-GB", Object.assign({ timeZone: "UTC", day: "2-digit", month: "short", year: "numeric" }, withTime ? { hour: "2-digit", minute: "2-digit" } : {}));
+const dtShort = (ms, span) => {
+  const o = span > 400 * 864e5 ? { month: "short", year: "2-digit" } : span > 20 * 864e5 ? { day: "numeric", month: "short" }
+          : span > 2 * 864e5 ? { day: "numeric", month: "short", hour: "2-digit" } : { hour: "2-digit", minute: "2-digit" };
+  return new Date(ms).toLocaleString("en-GB", Object.assign({ timeZone: "UTC" }, o));
+};
+
+// ---------- scales ----------
+function niceTicks(lo, hi, n = 5) {
+  if (!(hi > lo)) { hi = lo + 1; }
+  const raw = (hi - lo) / n, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw) || raw;
+  const a = Math.floor(lo / step) * step, b = Math.ceil(hi / step) * step, out = [];
+  for (let v = a; v <= b + step * 1e-6; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  return out;
+}
+function decimate(x, y, max) {            // keep min & max of each bucket so spikes survive
+  const n = x.length; if (n <= max) return { x, y };
+  const b = Math.ceil(n / (max / 2)), ox = [], oy = [];
+  for (let i = 0; i < n; i += b) {
+    let lo = -1, hi = -1;
+    for (let j = i; j < Math.min(n, i + b); j++) { if (y[j] == null) continue; if (lo < 0 || y[j] < y[lo]) lo = j; if (hi < 0 || y[j] > y[hi]) hi = j; }
+    if (lo < 0) continue;
+    for (const j of lo === hi ? [lo] : [Math.min(lo, hi), Math.max(lo, hi)]) { ox.push(x[j]); oy.push(y[j]); }
+  }
+  return { x: ox, y: oy };
+}
+const nearest = (xs, v) => { let a = 0, b = xs.length - 1; while (b - a > 1) { const m = (a + b) >> 1; if (xs[m] < v) a = m; else b = m; } return Math.abs(xs[a] - v) <= Math.abs(xs[b] - v) ? a : b; };
+
+// ---------- shared chart furniture ----------
+function legend(items) {
+  const l = $("div", { class: "legend" });
+  for (const it of items) {
+    const i = $("i", { class: it.box ? "box" : it.dash ? "dash" : "" });
+    if (!it.dash) i.style.background = it.band ? css("--band") : css(it.color);
+    l.append($("span", { class: "k" }, i, $("span", { text: it.name })));
+  }
+  return l;
+}
+function tableView(build) {
+  const d = $("details", { class: "tbl" }, $("summary", { text: "Data table" }));
+  d.addEventListener("toggle", () => {
+    if (!d.open || d.dataset.done) return; d.dataset.done = 1;
+    const { head, rows, note } = build();
+    const t = $("table"), tr = $("tr"); head.forEach(h => tr.append($("th", { text: h }))); t.append($("thead", {}, tr));
+    const tb = $("tbody"); rows.forEach(r => { const row = $("tr"); r.forEach(c => row.append($("td", { text: c }))); tb.append(row); }); t.append(tb);
+    d.append($("div", { class: "scroll" }, t)); if (note) d.append($("div", { class: "note", text: note }));
+  });
+  return d;
+}
+function tipBox(host) {
+  const tip = $("div", { class: "tip", role: "status" }); host.append(tip);
+  return {
+    show(title, rows, px, py) {
+      tip.replaceChildren($("div", { class: "t", text: title }));
+      for (const r of rows) { const i = $("i"); i.style.background = r.color ? css(r.color) : "transparent";
+        tip.append($("div", { class: "r" }, i, $("span", { text: r.name }), $("b", { text: r.value }))); }
+      tip.style.display = "block";
+      const w = tip.offsetWidth, hw = host.clientWidth;
+      tip.style.left = Math.max(0, Math.min(hw - w, px + (px + w + 16 > hw ? -w - 12 : 12))) + "px";
+      tip.style.top = Math.max(0, py - 10) + "px";
+    },
+    hide() { tip.style.display = "none"; }
+  };
+}
+function frame(cfg, W, H, m) {
+  const svg = S("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": cfg.title || "chart" });
+  const g = S("g", {}); svg.append(g);
+  return { svg, g, iw: W - m.l - m.r, ih: H - m.t - m.b };
+}
+function yAxis(g, ticks, y, m, W, fmt) {
+  for (const t of ticks) {
+    g.append(S("line", { x1: m.l, x2: W - m.r, y1: y(t), y2: y(t), stroke: css(t === 0 ? "--axis" : "--line"), "stroke-width": 1 }));
+    const tx = S("text", { x: m.l - 6, y: y(t) + 3.5, "text-anchor": "end" }); tx.textContent = fmt(t); g.append(tx);
+  }
+}
+
+// ---------- line chart (multi-series, optional band, crosshair tooltip) ----------
+function lineChart(host, cfg) {
+  host.classList.add("chart"); host.replaceChildren();
+  const W = Math.max(300, host.clientWidth || 640), H = cfg.height || 250, m = { l: cfg.ml || 52, r: 14, t: 10, b: cfg.xLabel ? 40 : 26 };
+  const f = frame(cfg, W, H, m), g = f.g;
+  const maxPts = 900, time = cfg.xType !== "num";
+  const ser = cfg.series.map(s => Object.assign({}, s, decimate(s.x || cfg.x, s.y, maxPts)));
+  const allX = ser.flatMap(s => [s.x[0], s.x[s.x.length - 1]]).filter(v => v != null);
+  let x0 = cfg.xMin ?? Math.min(...allX), x1 = cfg.xMax ?? Math.max(...allX); if (x1 === x0) x1 = x0 + 1;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of ser) for (const v of s.y) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (cfg.band) for (const k of ["lo", "hi"]) for (const v of cfg.band[k]) if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  for (const r of cfg.refs || []) if (r.y != null) { lo = Math.min(lo, r.y); hi = Math.max(hi, r.y); }
+  if (cfg.zero !== false) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+  if (cfg.yMin != null) lo = cfg.yMin; if (cfg.yMax != null) hi = cfg.yMax;
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
+  const ticks = niceTicks(lo, hi, 5); lo = ticks[0]; hi = ticks[ticks.length - 1];
+  const X = v => m.l + (v - x0) / (x1 - x0) * f.iw, Y = v => m.t + (1 - (v - lo) / (hi - lo)) * f.ih;
+  const yFmt = cfg.yFmt || (v => num(v));
+  yAxis(g, ticks, Y, m, W, yFmt);
+  const nx = W < 420 ? 4 : 6, xFmt = cfg.xFmt || (time ? v => dtShort(v, x1 - x0) : v => num(v, 1));
+  const xt = cfg.xTicks || Array.from({ length: nx }, (_, i) => x0 + (x1 - x0) * i / (nx - 1));
+  let lastTick = -1e9;
+  xt.forEach((v, i) => { if (X(v) - lastTick < 34 && i !== xt.length - 1) return; lastTick = X(v); const t = S("text", { x: X(v), y: H - m.b + 15, "text-anchor": i === 0 ? "start" : i === xt.length - 1 ? "end" : "middle" }); t.textContent = xFmt(v); g.append(t); });
+  if (cfg.xLabel) { const t = S("text", { x: m.l + f.iw / 2, y: H - 4, "text-anchor": "middle" }); t.textContent = cfg.xLabel; g.append(t); }
+  if (cfg.band) {
+    const bx = cfg.band.x || cfg.x; let d = "";
+    bx.forEach((v, i) => { d += (i ? "L" : "M") + X(v).toFixed(1) + "," + Y(cfg.band.hi[i]).toFixed(1); });
+    for (let i = bx.length - 1; i >= 0; i--) d += "L" + X(bx[i]).toFixed(1) + "," + Y(cfg.band.lo[i]).toFixed(1);
+    g.append(S("path", { d: d + "Z", fill: css("--band"), stroke: "none" }));
+  }
+  if (cfg.diag) g.append(S("line", { x1: X(x0), y1: Y(Math.max(lo, x0)), x2: X(Math.min(x1, hi)), y2: Y(Math.min(x1, hi)), stroke: css("--muted"), "stroke-width": 1.5, "stroke-dasharray": "6 4" }));
+  for (const r of cfg.refs || []) {
+    if (r.y != null) { g.append(S("line", { x1: m.l, x2: W - m.r, y1: Y(r.y), y2: Y(r.y), stroke: css("--muted"), "stroke-width": 1.5, "stroke-dasharray": "6 4" }));
+      const t = S("text", { x: W - m.r, y: Y(r.y) - 5, "text-anchor": "end" }); t.textContent = r.label; g.append(t); }
+    if (r.x != null) { g.append(S("line", { x1: X(r.x), x2: X(r.x), y1: m.t, y2: H - m.b, stroke: css("--muted"), "stroke-width": 1.5, "stroke-dasharray": "6 4" }));
+      const t = S("text", { x: X(r.x) + (r.anchor === "end" ? -5 : 5), y: m.t + 10 + (r.dy || 0), "text-anchor": r.anchor || "start" }); t.textContent = r.label; g.append(t); }
+  }
+  for (const s of ser) {
+    let d = "", pen = false;
+    s.x.forEach((v, i) => { if (s.y[i] == null) { pen = false; return; } d += (pen ? "L" : "M") + X(v).toFixed(1) + "," + Y(s.y[i]).toFixed(1); pen = true; });
+    if (s.area) { const base = Y(Math.max(lo, Math.min(hi, 0))); g.append(S("path", { d: d + `L${X(s.x[s.x.length - 1]).toFixed(1)},${base}L${X(s.x[0]).toFixed(1)},${base}Z`, fill: css(s.color), opacity: .1 })); }
+    g.append(S("path", { d, fill: "none", stroke: css(s.color), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round", "stroke-dasharray": s.dash ? "5 4" : "" }));
+    if (cfg.markers) s.x.forEach((v, i) => { if (s.y[i] != null) g.append(S("circle", { cx: X(v), cy: Y(s.y[i]), r: 4, fill: css(s.color), stroke: css("--surface"), "stroke-width": 2 })); });
+  }
+  const cross = S("line", { y1: m.t, y2: H - m.b, stroke: css("--axis"), "stroke-width": 1, visibility: "hidden" }); g.append(cross);
+  const dots = ser.map(s => { const c = S("circle", { r: 4, fill: css(s.color), stroke: css("--surface"), "stroke-width": 2, visibility: "hidden" }); g.append(c); return c; });
+  const hit = S("rect", { x: m.l, y: m.t, width: f.iw, height: f.ih, fill: "transparent", tabindex: 0, "aria-label": (cfg.title || "chart") + " — hover or use arrow keys to read values" }); g.append(hit);
+  host.append(f.svg);
+  const tip = tipBox(host), ref = ser.reduce((a, s) => s.x.length > a.x.length ? s : a, ser[0]);
+  let cur = ref.x.length - 1;
+  const showAt = xv => {
+    const rect = f.svg.getBoundingClientRect(), k = rect.width / W; cross.setAttribute("x1", X(xv)); cross.setAttribute("x2", X(xv)); cross.setAttribute("visibility", "visible");
+    const rows = [];
+    ser.forEach((s, si) => { const i = nearest(s.x, xv); if (s.y[i] == null) { dots[si].setAttribute("visibility", "hidden"); return; }
+      dots[si].setAttribute("cx", X(s.x[i])); dots[si].setAttribute("cy", Y(s.y[i])); dots[si].setAttribute("visibility", "visible");
+      rows.push({ name: s.name, color: s.color, value: (s.fmt || yFmt)(s.y[i]) }); });
+    if (cfg.band) { const bx = cfg.band.x || cfg.x, i = nearest(bx, xv); rows.push({ name: cfg.band.name, value: yFmt(cfg.band.lo[i]) + " to " + yFmt(cfg.band.hi[i]) }); }
+    tip.show((cfg.tipFmt || (time ? v => dt(v, x1 - x0 < 200 * 864e5) : xFmt))(xv), rows, X(xv) * k, m.t * k);
+  };
+  const off = () => { tip.hide(); cross.setAttribute("visibility", "hidden"); dots.forEach(d => d.setAttribute("visibility", "hidden")); };
+  hit.addEventListener("pointermove", e => { const rect = f.svg.getBoundingClientRect(); const xv = x0 + ((e.clientX - rect.left) / rect.width * W - m.l) / f.iw * (x1 - x0); cur = nearest(ref.x, xv); showAt(ref.x[cur]); });
+  hit.addEventListener("pointerleave", off); hit.addEventListener("blur", off);
+  hit.addEventListener("focus", () => showAt(ref.x[cur]));
+  hit.addEventListener("keydown", e => { if (e.key === "ArrowLeft") cur = Math.max(0, cur - 1); else if (e.key === "ArrowRight") cur = Math.min(ref.x.length - 1, cur + 1); else return; e.preventDefault(); showAt(ref.x[cur]); });
+}
+
+// ---------- bar chart (grouped, signed, per-mark tooltip) ----------
+function barChart(host, cfg) {
+  host.classList.add("chart"); host.replaceChildren();
+  const W = Math.max(300, host.clientWidth || 640), H = cfg.height || 250, m = { l: cfg.ml || 52, r: 14, t: 16, b: cfg.xLabel ? 42 : 28 };
+  const f = frame(cfg, W, H, m), g = f.g, n = cfg.cats.length, k = cfg.series.length;
+  let lo = 0, hi = 0; for (const s of cfg.series) for (const v of s.y) if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  for (const r of cfg.refs || []) { lo = Math.min(lo, r.y); hi = Math.max(hi, r.y); }
+  if (cfg.yMax != null) hi = Math.max(hi, cfg.yMax);
+  const ticks = niceTicks(lo, hi, 5); lo = ticks[0]; hi = ticks[ticks.length - 1];
+  const Y = v => m.t + (1 - (v - lo) / (hi - lo)) * f.ih, yFmt = cfg.yFmt || (v => num(v));
+  yAxis(g, ticks, Y, m, W, yFmt);
+  const slot = f.iw / n, gap = cfg.dense ? 1 : 2, bw = Math.max(1, Math.min(24, (slot * (cfg.dense ? 1 : .78) - gap * (k - 1)) / k)), gw = bw * k + gap * (k - 1);
+  const every = Math.ceil(n / Math.min(cfg.maxLabels || 12, Math.floor(f.iw / 62)));
+  host.append(f.svg); const tip = tipBox(host);
+  cfg.cats.forEach((c, i) => {
+    const gx = m.l + slot * i + (slot - gw) / 2;
+    if (i % every === 0) { const t = S("text", { x: m.l + slot * (i + .5), y: H - m.b + 15, "text-anchor": "middle" }); t.textContent = c; g.append(t); }
+    cfg.series.forEach((s, si) => {
+      const v = s.y[i]; if (v == null) return;
+      const x = gx + si * (bw + gap), y0 = Y(0), y1 = Y(v), top = Math.min(y0, y1), h = Math.max(Math.abs(y1 - y0), .5), r = Math.min(4, bw / 2, h);
+      const d = v >= 0 ? `M${x},${y0}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${y0}Z`
+                       : `M${x},${y0}V${top + h - r}Q${x},${top + h} ${x + r},${top + h}H${x + bw - r}Q${x + bw},${top + h} ${x + bw},${top + h - r}V${y0}Z`;
+      const bar = S("path", { d, fill: css(s.color) }); g.append(bar);
+      const hitR = S("rect", { x: x - gap / 2, y: m.t, width: bw + gap, height: f.ih, fill: "transparent", tabindex: cfg.dense ? -1 : 0, "aria-label": `${c}, ${s.name}: ${(s.fmt || yFmt)(v)}` }); g.append(hitR);
+      const on = () => { bar.setAttribute("opacity", .75); const rect = f.svg.getBoundingClientRect(), q = rect.width / W;
+        const rows = cfg.tipAll === false ? [{ name: s.name, color: s.color, value: (s.fmt || yFmt)(v) }] : cfg.series.map(z => ({ name: z.name, color: z.color, value: (z.fmt || yFmt)(z.y[i]) }));
+        tip.show((cfg.catFmt || (z => z))(c, i), rows.concat(cfg.extra ? cfg.extra(i) : []), (x + bw) * q, top * q); };
+      const offf = () => { bar.setAttribute("opacity", 1); tip.hide(); };
+      hitR.addEventListener("pointermove", on); hitR.addEventListener("pointerleave", offf); hitR.addEventListener("focus", on); hitR.addEventListener("blur", offf);
+    });
+    if (cfg.labels && k === 1 && n <= 10 && cfg.series[0].y[i] != null) { const v = cfg.series[0].y[i]; const t = S("text", { x: m.l + slot * (i + .5), y: Y(Math.max(v, 0)) - 5, "text-anchor": "middle" }); t.textContent = (cfg.labelFmt || yFmt)(v); t.style.fill = css("--ink"); g.append(t); }
+  });
+  for (const r of cfg.refs || []) { g.append(S("line", { x1: m.l, x2: W - m.r, y1: Y(r.y), y2: Y(r.y), stroke: css("--muted"), "stroke-width": 1.5, "stroke-dasharray": "6 4" }));
+    const t = S("text", { x: r.anchor === "start" ? m.l + 4 : W - m.r, y: Y(r.y) - 5, "text-anchor": r.anchor || "end" }); t.textContent = r.label; g.append(t); }
+  for (const r of cfg.vrefs || []) { const x = m.l + slot * r.pos; g.append(S("line", { x1: x, x2: x, y1: m.t - 6, y2: H - m.b, stroke: css("--muted"), "stroke-width": 1.5, "stroke-dasharray": "6 4" }));
+    const t = S("text", { x: x + (r.anchor === "end" ? -5 : 5), y: m.t + 2 + (r.dy || 0), "text-anchor": r.anchor || "start" }); t.textContent = r.label; g.append(t); }
+  if (cfg.xLabel) { const t = S("text", { x: m.l + f.iw / 2, y: H - 4, "text-anchor": "middle" }); t.textContent = cfg.xLabel; g.append(t); }
+}
+
+// ---------- layout helpers ----------
+const renders = [];
+function card(title, sub, draw, opts = {}) {
+  const c = $("div", { class: "card" }, $("h3", { text: title }), sub ? $("div", { class: "sub", text: sub }) : null);
+  if (opts.legend) c.append(legend(opts.legend));
+  const host = $("div"); c.append(host);
+  renders.push(() => draw(host));
+  if (opts.table) c.append(tableView(opts.table));
+  if (opts.note) c.append($("div", { class: "note", text: opts.note }));
+  return c;
+}
+function tile(label, value, foot, hero) {
+  return $("div", { class: "card tile" + (hero ? " hero" : "") }, $("div", { class: "label", text: label }), $("div", { class: "value", text: value }), foot ? $("div", { class: "foot", text: foot }) : null);
+}
+function section(id, eyebrow, title, lede) {
+  const s = $("section", { id }, $("div", { class: "head" }, $("div", { class: "eyebrow", text: eyebrow }), $("h2", { text: title }), lede ? $("p", { class: "lede", text: lede }) : null));
+  document.getElementById("main").append(s);
+  document.getElementById("nav").append($("a", { href: "#" + id, text: title }));
+  return s;
+}
+const grid = (cls, ...kids) => $("div", { class: "grid " + cls }, ...kids);
+const stride = (n, max) => Math.max(1, Math.ceil(n / max));
+function simpleTable(head, rows) {
+  const t = $("table", { class: "big" }), tr = $("tr"); head.forEach(h => tr.append($("th", { text: h }))); t.append($("thead", {}, tr));
+  const tb = $("tbody"); rows.forEach(r => { const row = $("tr"); r.forEach(c => { const td = $("td"); if (c instanceof Node) td.append(c); else td.textContent = c; row.append(td); }); tb.append(row); }); t.append(tb);
+  return $("div", { class: "scroll", style: "max-height:none" }, t);
+}
+
+// ====================================================================== LIVE
+function renderLive(L) {
+  const s = section("live", "Live · stretch", "Live — strategy vs market",
+    `Latest BMRS settlement periods replayed through the deployed strategy, hour by hour. As of ${dt(L.as_of, true)} UTC (last period with complete data).`);
+  s.append($("div", { class: "callout", text: L.caveat }));
+  const last = L.latest, dec = last.decision;
+  const pill = $("span", { class: "pill", text: (dec === "charge" ? "▲ Charge" : dec === "discharge" ? "▼ Discharge" : "● Hold") });
+  const foot = last.intent !== dec ? `Signal says ${last.intent} (edge ${gbp(last.expected_edge, 1)}/MWh) but the battery is at its state-of-charge limit`
+    : dec === "hold" ? `Expected edge below the £${num(L.min_edge, 1)}/MWh gate` : `${num(Math.abs(last.executed_kwh))} kWh moved · expected edge ${gbp(last.expected_edge, 1)}/MWh`;
+  const t1 = $("div", { class: "card tile" }, $("div", { class: "label", text: "Decision for the latest period" }), $("div", { class: "value" }, pill), $("div", { class: "foot", text: foot }));
+  const tl = $("div", { class: "tiles", style: "margin-top:14px" },
+    t1,
+    tile("State of charge", pct(last.soc_frac), `${num(last.soc_kwh)} kWh of ${num(L.capacity_kwh)} kWh`),
+    tile(`Running P&L (${L.window_hours} h window)`, gbp(L.totals.ml), `LP hindsight optimum ${gbp(L.totals.lp)} · naive ${gbp(L.totals.naive)}`),
+    tile("Capture, last 24 h", pct(L.totals.capture24), `Window ${pct(L.totals.capture)} · ${L.replay_days}-day replay ${pct(L.totals.replay_capture)} (${gbp(L.totals.replay_ml)} of ${gbp(L.totals.replay_lp)})`),
+    tile("Latest system price", gbp(last.ssp, 2) + "/MWh", `Forecast ${last.forecast_change >= 0 ? "+" : "−"}£${num(Math.abs(last.forecast_change), 1)} over the next ${L.horizon_hours} h`));
+  s.append(tl);
+  const x = L.hours.map(h => h.t), col = k => L.hours.map(h => h[k]);
+  const hrFmt = v => dt(v, true);
+  const tbl = (head, keys, fm) => () => ({ head: ["Hour (UTC)"].concat(head), rows: L.hours.map(h => [dt(h.t, true)].concat(keys.map((k, i) => fm[i](h[k])))) });
+  s.append($("div", { style: "height:14px" }));
+  s.append(grid("g2",
+    card("Running P&L vs the market", "Cumulative £ over the live window. The LP optimum uses hindsight — it is the ceiling, not a tradeable rival.",
+      h => lineChart(h, { title: "Running P&L", x, series: [{ name: "Strategy (ML heuristic)", color: C.ml, y: col("cum_ml") }, { name: "LP optimum (hindsight)", color: C.lp, y: col("cum_lp") }, { name: "Naive time-of-day", color: C.naive, y: col("cum_naive") }], yFmt: gbpK, tipFmt: hrFmt }),
+      { legend: [{ name: "Strategy (ML heuristic)", color: C.ml }, { name: "LP optimum (hindsight)", color: C.lp }, { name: "Naive time-of-day", color: C.naive }],
+        table: tbl(["Strategy", "LP optimum", "Naive"], ["cum_ml", "cum_lp", "cum_naive"], [gbp, gbp, gbp]) }),
+    card("P&L per hour", "£ earned in each hour: strategy against the hindsight optimum.",
+      h => barChart(h, { title: "P&L per hour", cats: x.map(v => dtShort(v, x[x.length - 1] - x[0])), dense: true, maxLabels: 6, catFmt: (c, i) => hrFmt(x[i]),
+        series: [{ name: "Strategy", color: C.ml, y: col("pnl_ml") }, { name: "LP optimum", color: C.lp, y: col("pnl_lp") }], yFmt: gbpK,
+        extra: i => [{ name: "Decision (last period)", value: L.hours[i].decision }] }),
+      { legend: [{ name: "Strategy", color: C.ml, box: 1 }, { name: "LP optimum", color: C.lp, box: 1 }],
+        table: tbl(["Strategy £", "LP optimum £", "Naive £", "Decision"], ["pnl_ml", "pnl_lp", "pnl_naive", "decision"], [v => gbp(v), v => gbp(v), v => gbp(v), v => v]) }),
+    card("State of charge", "Battery energy at the end of each hour, as a share of capacity.",
+      h => lineChart(h, { title: "State of charge", x, series: [{ name: "SoC", color: C.ml, y: col("soc_frac"), area: true }], yFmt: v => pct(v), yMin: 0, yMax: 1, tipFmt: hrFmt,
+        refs: [{ y: L.soc_max, label: `max ${pct(L.soc_max)}` }, { y: L.soc_min, label: `min ${pct(L.soc_min)}` }] }),
+      { table: tbl(["SoC"], ["soc_frac"], [v => pct(v, 1)]) }),
+    card("Rolling 24-hour capture", "Strategy P&L ÷ LP optimum P&L over the trailing 24 hours. Mark-to-market swings on stored energy can push a single day far outside 0–100%.",
+      h => lineChart(h, { title: "Rolling capture", x, series: [{ name: "Capture (24 h)", color: C.ml, y: col("capture24") }], yFmt: v => pct(v), tipFmt: hrFmt,
+        refs: L.hist_capture != null ? [{ y: L.hist_capture, label: `2-year walk-forward ${pct(L.hist_capture)}` }] : [] }),
+      { table: tbl(["Capture (24 h)"], ["capture24"], [v => pct(v, 1)]) }),
+    card("Realised vs expected, per hour", `Expected = the edge the decision layer forecast × the volume traded. Realised = the same trades marked at the price actually seen ${L.horizon_hours} h later (blank until that price is published).`,
+      h => lineChart(h, { title: "Realised vs expected", x, series: [{ name: "Expected £", color: C.myopic, y: col("expected") }, { name: "Realised £", color: C.ml, y: col("realised") }], yFmt: gbpK, tipFmt: hrFmt }),
+      { legend: [{ name: "Expected £", color: C.myopic }, { name: "Realised £", color: C.ml }], table: tbl(["Expected £", "Realised £"], ["expected", "realised"], [v => gbp(v), v => gbp(v)]) }),
+    card("System price", "System Sell Price for the live window, hourly mean (£/MWh).",
+      h => lineChart(h, { title: "System price", x, series: [{ name: "System Sell Price", color: C.ml, y: col("price") }], yFmt: v => gbp(v), tipFmt: hrFmt }),
+      { table: tbl(["£/MWh"], ["price"], [v => gbp(v, 2)]) })));
+  if (L.expectation) s.append($("div", { style: "height:14px" }), expectationCard(L.expectation, "Near-term expectation from the latest live state"));
+  s.append($("p", { class: "note", style: "margin-top:10px", text: `Model fitted on ${dt(L.train_from)} – ${dt(L.train_to)} and not refitted inside the replay; replay starts ${dt(L.replay_from)} at ${pct(L.soc_init)} SoC. Regenerated ${dt(D.meta.generated_at, true)} UTC` + (D.meta.refresh_minutes ? `; this page reloads every ${D.meta.refresh_minutes} min.` : ".") }));
+}
+
+function expectationCard(E, title) {
+  const xs = E.horizons.map(h => h.hours);
+  const nums = $("div", { class: "card" }, $("h3", { text: "The same numbers" }),
+    $("div", { class: "sub", text: `Forecast bin ${E.state.forecast_bin} of ${E.state.n_bins} (1 = strongest fall, ${E.state.n_bins} = strongest rise). "All states" is the unconditional average, for reference.` }),
+    simpleTable(["Next", "Expected £", "P10", "Median", "P90", "All states"], E.horizons.map(z => [z.hours + " h", gbp(z.mean), gbp(z.p10), gbp(z.p50), gbp(z.p90), gbp(z.uncond_mean)])));
+  return grid("g2", expectationChart(E, title, xs), nums);
+}
+function expectationChart(E, title, xs) {
+  return card(title, `Given the state at ${dt(E.state.as_of, true)} UTC (forecast ${E.state.forecast_change >= 0 ? "+" : "−"}£${num(Math.abs(E.state.forecast_change), 1)}/MWh, ${E.state.block}), the £ the strategy earned over the next N hours in the ${num(E.state.n_analogues)} most similar out-of-sample periods.`,
+    h => lineChart(h, { title: "Expected £ ahead", xType: "num", x: xs, xTicks: xs, xFmt: v => v + " h", xLabel: "hours ahead", markers: true,
+      series: [{ name: "Mean", color: C.ml, y: E.horizons.map(z => z.mean) }, { name: "Median", color: C.myopic, y: E.horizons.map(z => z.p50), dash: true }],
+      band: { x: xs, lo: E.horizons.map(z => z.p10), hi: E.horizons.map(z => z.p90), name: "10–90% range" }, yFmt: gbpK, tipFmt: v => `Next ${v} h` }),
+    { legend: [{ name: "Mean", color: C.ml }, { name: "Median", color: C.myopic }, { name: "10–90% of outcomes", band: 1, box: 1 }],
+      table: () => ({ head: ["Hours ahead", "Mean", "P10", "Median", "P90", "All-states mean"], rows: E.horizons.map(z => [z.hours, gbp(z.mean), gbp(z.p10), gbp(z.p50), gbp(z.p90), gbp(z.uncond_mean)]) }),
+      note: "Empirical, not a promise: the band is the spread of what actually happened after similar states (same time-of-day block, same forecast bin) in out-of-sample history. It includes mark-to-market on stored energy." });
+}
+
+// ================================================================= HISTORICAL
+function renderHistory(Hh) {
+  const T = Hh.totals, Q = Hh.quarters, qn = Q.map(q => q.quarter);
+
+  // ---- overview
+  const o = section("overview", "Headline", "At a glance", `Out-of-sample walk-forward, ${Q[0].quarter}–${Q[Q.length - 1].quarter}: train on everything before each quarter, trade the quarter unseen.`);
+  o.append($("div", { class: "tiles" },
+    tile("Capture of the LP optimum", pct(T.capture), `${gbp(T.ml)} earned of ${gbp(T.lp)} achievable with perfect foresight`, true),
+    tile("Strategy P&L", gbp(T.ml), `${T.n_quarters} quarters, after costs and degradation`),
+    tile("Distance to ceiling", gbp(T.lp - T.ml), "Left on the table vs the LP optimum"),
+    tile("Profitable quarters", `${T.profitable} / ${T.n_quarters}`, `Beats naive time-of-day in ${T.beats_naive} / ${T.n_quarters}`),
+    tile("Mean quarterly Sharpe", num(T.mean_sharpe, 1), "Annualised, per-period P&L"),
+    tile("P(trade pays) AUC", num(Hh.forecast.sides.charge.auc_cal, 2) + " / " + num(Hh.forecast.sides.discharge.auc_cal, 2), "Charge / discharge side, out-of-sample")));
+
+  // ---- market
+  const M = Hh.market, mx = M.ssp.map((_, i) => M.t0 + i * M.step_ms), mEnd = mx[mx.length - 1];
+  const ms = section("market", "Panel 1", "Historical market data", "GB imbalance prices and the fundamentals behind them (Elexon BMRS), hourly means.");
+  const fr = $("div", { class: "filters", role: "group", "aria-label": "Date range" }); ms.append(fr);
+  const from = $("input", { type: "date", "aria-label": "From" }), to = $("input", { type: "date", "aria-label": "To" });
+  const iso = v => new Date(v).toISOString().slice(0, 10);
+  let range = [mx[0], mEnd];
+  const presets = [["All", null], ["Last 12 months", 365], ["Last 90 days", 90], ["Last 30 days", 30], ["Last 7 days", 7]];
+  const btns = presets.map(([name, days]) => { const b = $("button", { type: "button", text: name, "aria-pressed": days == null ? "true" : "false" });
+    b.addEventListener("click", () => { range = [days == null ? mx[0] : Math.max(mx[0], mEnd - days * 864e5), mEnd]; btns.forEach(z => z.setAttribute("aria-pressed", z === b)); sync(); }); fr.append(b); return b; });
+  fr.append($("label", { text: "Custom" }), from, $("span", { class: "note", text: "to" }), to);
+  [from, to].forEach(inp => { inp.min = iso(mx[0]); inp.max = iso(mEnd); inp.addEventListener("change", () => { const a = Date.parse(from.value), b = Date.parse(to.value) + 864e5 - 1; if (a < b) { range = [a, b]; btns.forEach(z => z.setAttribute("aria-pressed", "false")); sync(); } }); });
+  const sl = arr => { const i0 = Math.max(0, Math.ceil((range[0] - M.t0) / M.step_ms)), i1 = Math.min(arr.length, Math.floor((range[1] - M.t0) / M.step_ms) + 1); return arr.slice(i0, i1); };
+  const mTable = (keys, names) => () => { const xs = sl(mx), cols = keys.map(k => sl(M[k])), st = stride(xs.length, 300);
+    return { head: ["Time (UTC)"].concat(names), rows: xs.filter((_, i) => i % st === 0).map((v, j) => [dt(v, true)].concat(cols.map(c => num(c[j * st], 1)))), note: st > 1 ? `Every ${st}th hour shown.` : "" }; };
+  const fund = [["demand", "Demand", "--s3"], ["gas", "Gas (CCGT)", "--s2"], ["wind", "Wind", "--s1"], ["ic", "Net interconnector import", "--s5"]].filter(z => M[z[0]]);
+  const priceHost = [], drawPrice = h => { priceHost[0] = h; lineChart(h, { title: "System price", x: sl(mx), series: [{ name: "System Sell Price", color: "--s1", y: sl(M.ssp) }], yFmt: v => gbp(v), height: 260 }); };
+  const fundHost = [], drawFund = h => { fundHost[0] = h; lineChart(h, { title: "Demand and generation", x: sl(mx), series: fund.map(z => ({ name: z[1], color: z[2], y: sl(M[z[0]]) })), yFmt: v => num(v / 1000, 0) + " GW", height: 260 }); };
+  const sync = () => { from.value = iso(range[0]); to.value = iso(range[1]); if (priceHost[0]) drawPrice(priceHost[0]); if (fundHost[0]) drawFund(fundHost[0]); };
+  ms.append(grid("g2",
+    card("System price", `System Sell Price, £/MWh. The System Buy Price is identical in ${pct(M.single_price_share, 1)} of periods (GB has had a single imbalance price since 2015), so one line is drawn.`, drawPrice, { table: mTable(["ssp", "sbp"], ["Sell £/MWh", "Buy £/MWh"]) }),
+    card("Demand and generation", "Transmission demand, gas (CCGT) and wind output, and net interconnector imports, GW.", drawFund,
+      { legend: fund.map(z => ({ name: z[1], color: z[2] })), table: mTable(fund.map(z => z[0]), fund.map(z => z[1] + " MW")) })));
+  sync();
+
+  // ---- performance
+  const E = Hh.equity, ps = section("performance", "Panel 2", "Historical performance", "Every number is out-of-sample: each quarter is traded by a model that has only seen the data before it.");
+  const strat = [["ml", "ML heuristic (deployed)"], ["lp", "LP optimum (perfect foresight)"], ["myopic", "Perfect-foresight myopic rule"], ["naive", "Naive time-of-day"]];
+  const eqS = strat.concat([["conf", "ML + calibrated confidence sizing"]]);
+  ps.append(grid("g2",
+    card("Cumulative P&L", "£, stitched across quarters (each quarter restarts at 50% state of charge).",
+      h => lineChart(h, { title: "Cumulative P&L", x: E.t, series: eqS.map(([k, n]) => ({ name: n, color: C[k], y: E[k], dash: k === "conf" })), yFmt: gbpK, height: 280 }),
+      { legend: eqS.map(([k, n]) => ({ name: n, color: C[k] })), table: () => { const st = stride(E.t.length, 250); return { head: ["Date"].concat(eqS.map(z => z[1])), rows: E.t.filter((_, i) => i % st === 0).map((v, j) => [dt(v)].concat(eqS.map(([k]) => gbp(E[k][j * st])))), note: st > 1 ? `Every ${st}th day shown.` : "" }; } }),
+    card("P&L by quarter", "£ per quarter: the strategy sits between the naive floor and the LP ceiling.",
+      h => barChart(h, { title: "P&L by quarter", cats: qn, series: strat.map(([k, n]) => ({ name: n, color: C[k], y: Q.map(q => q[k + "_pnl"]) })), yFmt: gbpK, height: 280 }),
+      { legend: strat.map(([k, n]) => ({ name: n, color: C[k], box: 1 })), table: () => ({ head: ["Quarter"].concat(strat.map(z => z[1]), ["Sharpe", "Max drawdown"]), rows: Q.map(q => [q.quarter].concat(strat.map(([k]) => gbp(q[k + "_pnl"])), [num(q.ml_sharpe, 2), pct(q.ml_maxdd, 2)])) }) })));
+  ps.append($("div", { style: "height:14px" }), $("div", { class: "card" }, $("h3", { text: "Calibrated confidence sizing vs the heuristic" }),
+    $("div", { class: "sub", text: "Same forecast, trades scaled by a calibrated P(trade pays). Calibration and the sizing ramp are tuned only on data before each quarter." }),
+    simpleTable(["Quarter", "Heuristic", "Confidence sizing", "Δ", "Sharpe (heur → conf)", "Brier (raw → calibrated)", "Validation picked"],
+      Q.map(q => [q.quarter, gbp(q.ml_pnl), gbp(q.conf_pnl), $("span", { class: q.conf_pnl - q.ml_pnl >= 0 ? "pos" : "neg", text: (q.conf_pnl - q.ml_pnl >= 0 ? "+" : "−") + gbp(Math.abs(q.conf_pnl - q.ml_pnl)).slice(0) }), `${num(q.ml_sharpe, 2)} → ${num(q.conf_sharpe, 2)}`, `${num(q.brier_raw, 4)} → ${num(q.brier_cal, 4)}`, q.conf_selected ? `confidence (${q.conf_ramp})` : "heuristic"])
+       .concat([["Total", gbp(T.ml), gbp(T.conf), $("span", { class: T.conf - T.ml >= 0 ? "pos" : "neg", text: (T.conf - T.ml >= 0 ? "+" : "−") + gbp(Math.abs(T.conf - T.ml)) }), "", "", ""]])),
+    $("div", { class: "note", style: "margin-top:8px", text: T.conf >= T.ml ? "Confidence sizing added value over the heuristic on this history." : "Negative result, reported as found: calibration makes the probabilities more honest, but sizing by them does not beat the simple edge gate on this history." })));
+
+  // ---- capture
+  const cs = section("capture", "Panel 3", "Profit capture vs the LP optimum", "The LP optimum is the most any strategy could have earned with perfect foresight under the same battery constraints — the honest yardstick.");
+  cs.append(grid("g2",
+    card("Capture by quarter", "Strategy P&L as a share of the LP optimum.",
+      h => barChart(h, { title: "Capture by quarter", cats: qn, series: [{ name: "Capture", color: C.ml, y: Q.map(q => q.capture) }], yFmt: v => pct(v), labels: true, yMax: 1, refs: [{ y: T.capture, label: `aggregate ${pct(T.capture)}`, anchor: "start" }], tipAll: false,
+        extra: i => [{ name: "Strategy", value: gbp(Q[i].ml_pnl) }, { name: "LP optimum", value: gbp(Q[i].lp_pnl) }] }),
+      { table: () => ({ head: ["Quarter", "Capture", "Strategy", "LP optimum", "Distance to ceiling"], rows: Q.map(q => [q.quarter, pct(q.capture, 1), gbp(q.ml_pnl), gbp(q.lp_pnl), gbp(q.lp_pnl - q.ml_pnl)]).concat([["Total", pct(T.capture, 1), gbp(T.ml), gbp(T.lp), gbp(T.lp - T.ml)]]) }) }),
+    card("Distance to ceiling by quarter", "£ the LP optimum earned that the strategy did not.",
+      h => barChart(h, { title: "Distance to ceiling", cats: qn, series: [{ name: "LP optimum − strategy", color: C.lp, y: Q.map(q => q.lp_pnl - q.ml_pnl) }], yFmt: gbpK, labels: true, labelFmt: gbpK, tipAll: false }),
+      { table: () => ({ head: ["Quarter", "Distance to ceiling"], rows: Q.map(q => [q.quarter, gbp(q.lp_pnl - q.ml_pnl)]) }) })));
+
+  // ---- forecasting
+  const F = Hh.forecast, fs = section("forecast", "Panel 4", "Forecasting metrics", `The regressor predicts the price change ${F.horizon_hours} h ahead; two calibrated classifiers estimate P(a trade on that side pays net of costs). All pooled from the walk-forward's out-of-sample predictions.`);
+  fs.append($("div", { class: "tiles" },
+    tile("Forecast RMSE", "£" + num(F.rmse, 1) + "/MWh", `MAE £${num(F.mae, 1)} · persistence RMSE £${num(F.rmse_persistence, 1)}`),
+    tile("Forecast–realised correlation", num(F.corr, 2), `${num(F.n)} out-of-sample periods`),
+    tile("Direction hit rate", pct(F.direction_hit, 1), "Sign of the forecast change vs realised"),
+    tile("Brier, charge side", num(F.sides.charge.brier_cal, 4), `raw ${num(F.sides.charge.brier_raw, 4)} · no-skill ${num(F.sides.charge.brier_base, 4)}`),
+    tile("Brier, discharge side", num(F.sides.discharge.brier_cal, 4), `raw ${num(F.sides.discharge.brier_raw, 4)} · no-skill ${num(F.sides.discharge.brier_base, 4)}`)));
+  const B = F.binned, relCard = (side, label) => { const R = F.sides[side];
+    return card(`Reliability — P(${label} pays)`, `Predicted probability vs how often the trade actually paid. AUC ${num(R.auc_cal, 3)}; ECE ${num(R.ece_raw, 3)} raw → ${num(R.ece_cal, 3)} calibrated.`,
+      h => lineChart(h, { title: "Reliability " + side, xType: "num", xMin: 0, xMax: 1, yMin: 0, yMax: 1, diag: true, markers: true, xTicks: [0, .2, .4, .6, .8, 1], xFmt: v => pct(v), yFmt: v => pct(v), xLabel: "predicted probability", tipFmt: v => "Predicted ≈ " + pct(v),
+        series: [{ name: "Raw forest", color: C.lp, x: R.curve_raw.map(z => z.p), y: R.curve_raw.map(z => z.obs) }, { name: "Calibrated", color: C.ml, x: R.curve_cal.map(z => z.p), y: R.curve_cal.map(z => z.obs) }] }),
+      { legend: [{ name: "Raw forest", color: C.lp }, { name: "Calibrated", color: C.ml }, { name: "Perfect calibration", dash: 1 }],
+        table: () => ({ head: ["Curve", "Mean predicted", "Observed", "Periods"], rows: R.curve_raw.map(z => ["Raw", pct(z.p, 1), pct(z.obs, 1), num(z.n)]).concat(R.curve_cal.map(z => ["Calibrated", pct(z.p, 1), pct(z.obs, 1), num(z.n)])) }) }); };
+  fs.append($("div", { style: "height:14px" }), grid("g2",
+    card("Forecast vs realised price change", `Periods grouped into ${B.length} equal bins by forecast; mean realised change with its 10–90% range, £/MWh.`,
+      h => lineChart(h, { title: "Forecast vs realised", xType: "num", x: B.map(z => z.forecast), diag: true, markers: true, zero: true, xFmt: v => gbp(v), yFmt: v => gbp(v), xLabel: "forecast change (bin mean)", tipFmt: v => "Forecast ≈ £" + num(v, 1),
+        series: [{ name: "Mean realised", color: C.ml, y: B.map(z => z.realised) }], band: { x: B.map(z => z.forecast), lo: B.map(z => z.p10), hi: B.map(z => z.p90), name: "10–90% realised" } }),
+      { legend: [{ name: "Mean realised", color: C.ml }, { name: "10–90% of realised", band: 1, box: 1 }, { name: "Perfect forecast", dash: 1 }],
+        table: () => ({ head: ["Forecast (mean)", "Realised (mean)", "P10", "P90", "Periods"], rows: B.map(z => [gbp(z.forecast, 1), gbp(z.realised, 1), gbp(z.p10, 1), gbp(z.p90, 1), num(z.n)]) }) }),
+    relCard("charge", "charging now"), relCard("discharge", "discharging now")));
+  fs.append($("div", { style: "height:14px" }), expectationCard(Hh.expectation, "Near-term expectation — expected £ over the next N hours"));
+
+  // ---- risk
+  const R = Hh.risk, rs = section("risk", "Panel 5", "Risk", `Deployed heuristic on the final ${pct(1 - R.train_frac)} of the data (${dt(R.from)} – ${dt(R.to)}, ${num(R.periods)} periods), model fitted on everything before.`);
+  const mt = R.metrics;
+  rs.append($("div", { class: "tiles" },
+    tile("VaR 95 / CVaR 95", `${gbp(mt.var_95)} / ${gbp(mt.cvar_95)}`, "Per half-hour period"),
+    tile("Sharpe / Sortino", `${num(mt.sharpe, 1)} / ${num(mt.sortino, 1)}`, "Annualised"),
+    tile("Max drawdown", pct(mt.max_drawdown, 2), `Longest spell below peak: ${num(mt.max_dd_duration)} periods`),
+    tile("Skew / excess kurtosis", `${num(mt.skew, 1)} / ${num(mt.kurtosis, 1)}`, "Per-period P&L distribution"),
+    tile("Exposure", pct(mt.exposure), "Share of periods with non-zero P&L")));
+  const Hs = R.hist, mids = Hs.counts.map((_, i) => (Hs.edges[i] + Hs.edges[i + 1]) / 2), posOf = v => (v - Hs.edges[0]) / (Hs.edges[1] - Hs.edges[0]);
+  const reg = R.regimes;
+  rs.append($("div", { style: "height:14px" }), grid("g2",
+    card("Per-period P&L distribution", `£ per half-hour, mark-to-market. ${pct(Hs.clipped, 1)} of periods fall outside the plotted range and are counted in the end bins.`,
+      h => barChart(h, { title: "P&L distribution", cats: mids.map(v => gbp(v)), dense: true, maxLabels: 8, series: [{ name: "Periods", color: C.ml, y: Hs.counts }], yFmt: v => num(v), tipAll: false, xLabel: "£ per period",
+        catFmt: (c, i) => `${gbp(Hs.edges[i])} to ${gbp(Hs.edges[i + 1])}`, vrefs: [{ pos: posOf(-mt.var_95), label: `VaR95 ${gbp(-mt.var_95)}`, dy: 12 }, { pos: posOf(-mt.cvar_95), label: `CVaR95 ${gbp(-mt.cvar_95)}` }] }),
+      { table: () => ({ head: ["From £", "To £", "Periods"], rows: Hs.counts.map((c, i) => [num(Hs.edges[i], 1), num(Hs.edges[i + 1], 1), num(c)]) }) }),
+    card("Drawdown from peak", "£ below the running equity high.",
+      h => lineChart(h, { title: "Drawdown", x: R.drawdown.t, series: [{ name: "Drawdown", color: C.lp, y: R.drawdown.dd.map(v => -v), area: true }], yFmt: gbpK }),
+      { table: () => { const st = stride(R.drawdown.t.length, 250); return { head: ["Time (UTC)", "Drawdown"], rows: R.drawdown.t.filter((_, i) => i % st === 0).map((v, j) => [dt(v, true), gbp(-R.drawdown.dd[j * st])]) }; } }),
+    card("Forecast-error sensitivity", "P&L after adding Gaussian noise of the given size to the forecast — how hard the strategy leans on forecast quality.",
+      h => lineChart(h, { title: "Forecast-error sensitivity", xType: "num", x: R.sensitivity.map(z => z.sigma), xTicks: R.sensitivity.map(z => z.sigma), markers: true, xFmt: v => gbp(v), yFmt: gbpK, xLabel: "forecast noise, std (£/MWh)", tipFmt: v => `Noise σ = £${num(v)}/MWh`,
+        series: [{ name: "P&L", color: C.ml, y: R.sensitivity.map(z => z.pnl) }] }),
+      { table: () => ({ head: ["Noise σ £/MWh", "P&L", "Sharpe"], rows: R.sensitivity.map(z => [num(z.sigma), gbp(z.pnl), num(z.sharpe, 2)]) }) }),
+    card("Regime attribution", "Realised cash flow vs mark-to-market revaluation, by market regime. Regimes overlap, so rows do not sum.",
+      h => barChart(h, { title: "Regime attribution", cats: reg.map(z => z.short), series: [{ name: "Realised cash", color: C.ml, y: reg.map(z => z.realized_pnl) }, { name: "Mark-to-market", color: C.lp, y: reg.map(z => z.mtm_pnl) }], yFmt: gbpK,
+        catFmt: (c, i) => reg[i].regime, extra: i => [{ name: "Periods", value: num(reg[i].periods) }, { name: "Share of realised", value: pct(reg[i].share_of_realized) }] }),
+      { legend: [{ name: "Realised cash", color: C.ml, box: 1 }, { name: "Mark-to-market", color: C.lp, box: 1 }],
+        table: () => ({ head: ["Regime", "Periods", "Realised cash", "Mark-to-market", "Share of realised"], rows: reg.map(z => [z.regime, num(z.periods), gbp(z.realized_pnl), gbp(z.mtm_pnl), pct(z.share_of_realized)]) }) })));
+}
+
+// ---------- boot ----------
+const meta = D.meta, b = meta.battery;
+document.getElementById("lede").textContent = `${num(b.capacity_kwh / 1000, 1)} MWh / ${num(b.max_power_kw / 1000, 1)} MW battery, ${pct(b.efficiency_one_way)} one-way efficiency, £${num(meta.costs_per_mwh, 1)}/MWh costs. ` +
+  (D.history ? `Market data ${dt(D.history.from)} – ${dt(D.history.to)}. ` : "") + `Generated ${dt(meta.generated_at, true)} UTC.`;
+if (D.live) renderLive(D.live);
+if (D.history) renderHistory(D.history);
+if (!D.live && !D.history) document.getElementById("main").append($("p", { text: "No data: run the builder with market CSVs present, or with --live." }));
+document.getElementById("foot").textContent = "Built by dashboard.py from real Elexon BMRS data — every figure is computed by the pipeline at build time; nothing is hand-entered. " +
+  "Backtest, not live trading: no execution latency, settlement reconciliation or market impact.";
+const redraw = () => renders.forEach(r => r());
+redraw();                                   // first draw happens once cards are in the DOM (real widths)
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
+let rz, lastW = innerWidth; addEventListener("resize", () => { if (innerWidth === lastW) return; lastW = innerWidth; clearTimeout(rz); rz = setTimeout(redraw, 150); });
+</script>
+</body>
+</html>

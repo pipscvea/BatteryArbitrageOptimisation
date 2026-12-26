@@ -40,11 +40,32 @@ def merge_price_csvs(file_list, datetime_col: str = "StartTime") -> pd.DataFrame
     merged = pd.concat(frames, ignore_index=True)
     merged = merged.drop_duplicates(subset=datetime_col).sort_values(by=datetime_col)
     merged = merged.set_index(datetime_col)
-    zero = merged["SystemSellPrice"] == 0
-    merged["SystemSellPrice"] = merged["SystemSellPrice"].mask(
-        zero, (merged["SystemSellPrice"].shift() + merged["SystemSellPrice"].shift(-1)) / 2
+    return _fix_zero_ssp(merged)
+
+
+def _fix_zero_ssp(prices: pd.DataFrame) -> pd.DataFrame:
+    zero = prices["SystemSellPrice"] == 0
+    prices["SystemSellPrice"] = prices["SystemSellPrice"].mask(
+        zero, (prices["SystemSellPrice"].shift() + prices["SystemSellPrice"].shift(-1)) / 2
     )
-    return merged
+    return prices
+
+
+def assemble_frames(prices: pd.DataFrame, demand: pd.DataFrame,
+                    drivers: pd.DataFrame | None = None,
+                    datetime_col: str = "StartTime") -> pd.DataFrame:
+    """In-memory counterpart of ``assemble_market_data`` (same joins, same zero-price
+    fix), for data that did not come from the CSV layout — e.g. dashboard live mode."""
+    def indexed(frame):
+        out = frame.copy()
+        out[datetime_col] = pd.to_datetime(out[datetime_col])
+        return out.drop_duplicates(subset=datetime_col).sort_values(datetime_col).set_index(datetime_col)
+
+    merged = _fix_zero_ssp(indexed(prices)).merge(
+        indexed(demand), left_index=True, right_index=True, how="inner")
+    if drivers is not None and len(drivers):
+        merged = merged.merge(indexed(drivers), left_index=True, right_index=True, how="left")
+    return merged.sort_index()
 
 
 def merge_with_demand(

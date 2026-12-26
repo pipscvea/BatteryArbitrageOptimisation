@@ -23,3 +23,7 @@ forecast_classifier.joblib
 
 # Generated PDF report (regenerate with docs/build_report.py)
 docs/*.pdf
+
+# Dashboard outputs + live data cache (regenerate with dashboard.py — never commit)
+outputs/
+LiveData/

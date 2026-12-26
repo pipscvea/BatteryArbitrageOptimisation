@@ -97,6 +97,14 @@ correctly charges when paid to consume — while their −£7.7k mark-to-market 
 inventory revaluation, not a loss (an earlier MtM-inclusive view misread this). P&L decays
 to zero at ~£80/MWh forecast noise. Still to add: VaR term structure, extreme-scenario replays.
 
+### Reporting — performance dashboard
+`dashboard.py` renders the Stage 4/5 outputs (walk-forward, capture vs the LP optimum,
+forecast + calibration metrics, risk) into one self-contained HTML dashboard, and adds a
+**live** view: the latest BMRS periods replayed out-of-sample, per hour, against the
+hindsight LP optimum (running P&L, current decision, SoC, realised vs expected, rolling
+capture), with scheduled regeneration (`--live --every N`). Still a replay on outturn
+data, not an execution record — real-time input availability is not modelled.
+
 ## What is deliberately NOT done yet
 - No live/real performance numbers — the CSVs (`SystemSellAndBuyPrices/`,
   `RollingSystemDemand/`) are not in the repo. Everything is verified on synthetic data.
