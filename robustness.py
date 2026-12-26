@@ -29,9 +29,14 @@ from forecasting import fit_regressor
 from labels import forward_price_change
 from simulate import simulate
 from strategy import model_requests
+from calibration import evaluate_calibration, purge
+from tuning import tune_confidence
 
 HORIZON = 4
 MIN_TRAIN_PERIODS = 48 * 60  # need ~2 months of history before the first test quarter
+# Calibration/tuning window for confidence sizing: the most recent slice of the history
+# BEFORE each test quarter (never the quarter itself).
+CAL_FRAC, CAL_MAX_PERIODS = 0.25, 48 * 90
 
 
 @dataclass
@@ -46,6 +51,19 @@ class QuarterResult:
     myopic_pnl: float    # myopic perfect-foresight reference
     naive_pnl: float
     capture: float       # ml_pnl / lp_pnl (share of the achievable optimum)
+    # Issue #15 — calibrated confidence sizing (all tuned on pre-quarter history only).
+    conf_pnl: float = float("nan")       # always-on: best active ramp from validation
+    conf_sharpe: float = float("nan")
+    conf_maxdd: float = float("nan")
+    conf_mwh: float = float("nan")
+    ml_mwh: float = float("nan")
+    sel_pnl: float = float("nan")        # what validation would actually deploy
+    conf_selected: bool = False          # did validation prefer confidence sizing?
+    conf_ramp: str = ""
+    brier_raw: float = float("nan")      # mean of the two sides, on the test quarter
+    brier_cal: float = float("nan")
+    ece_raw: float = float("nan")
+    ece_cal: float = float("nan")
 
 
 def run():
@@ -60,12 +78,14 @@ def run():
 
     quarters = dfv.index.tz_localize(None).to_period("Q")
     results: list[QuarterResult] = []
-    ml_equity_pieces = []
+    ml_equity_pieces, conf_equity_pieces = [], []
 
     for q in quarters.unique():
         test_mask = quarters == q
         test_idx = dfv.index[test_mask]
-        train_idx = dfv.index[dfv.index < test_idx[0]]
+        prior_idx = dfv.index[dfv.index < test_idx[0]]
+        # Purge: the last HORIZON labels before the quarter are built from prices inside it.
+        train_idx = purge(prior_idx, HORIZON)
         train_idx = train_idx[y.loc[train_idx].notna()]
         if len(train_idx) < MIN_TRAIN_PERIODS:
             continue  # not enough history yet
@@ -84,13 +104,43 @@ def run():
         naive = evaluate(simulate(
             benchmarks.naive_time_of_day(dft, batt), ssp, sbp, batt, trade), batt)
 
+        # Calibrated confidence sizing. Split the PRE-quarter history chronologically:
+        # older part fits the classifiers, the most recent part calibrates them and tunes
+        # the probability->size ramp. The forecast itself is the SAME regressor as the
+        # heuristic (fit on all prior data), so the comparison isolates the sizing.
+        n_cal = min(int(len(prior_idx) * CAL_FRAC), CAL_MAX_PERIODS)
+        tuned = tune_confidence(df, X, batt, trade, prior_idx[:-n_cal], prior_idx[-n_cal:],
+                                HORIZON)
+        pc, pd_ = tuned.model.predict(X.loc[test_idx])
+        conf_sim = simulate(model_requests(model, X.loc[test_idx], dft, batt, trade,
+                                           prob_charge=pc, prob_discharge=pd_,
+                                           confidence=tuned.best_active),
+                            ssp, sbp, batt, trade)
+        conf = evaluate(conf_sim, batt)
+        selected = tuned.selected is not None
+        reports, _ = evaluate_calibration(tuned.model, df, X, batt, trade, test_idx, HORIZON)
+        mean = lambda k: sum(getattr(r, k) for r in reports.values()) / len(reports)
+
         results.append(QuarterResult(
             quarter=str(q), periods=len(test_idx),
             ml_pnl=ml.total_pnl, ml_sharpe=ml.sharpe_annualised, ml_maxdd=ml.max_drawdown,
             ml_var95=ml.var_95_per_period, lp_pnl=lp.total_pnl, myopic_pnl=myopic.total_pnl,
             naive_pnl=naive.total_pnl,
             capture=(ml.total_pnl / lp.total_pnl) if lp.total_pnl > 0 else float("nan"),
+            conf_pnl=conf.total_pnl, conf_sharpe=conf.sharpe_annualised,
+            conf_maxdd=conf.max_drawdown, conf_mwh=conf.throughput_mwh,
+            ml_mwh=ml.throughput_mwh,
+            sel_pnl=conf.total_pnl if selected and tuned.selected == tuned.best_active
+            else ml.total_pnl,
+            conf_selected=selected,
+            conf_ramp=f"{tuned.best_active.p_min:.1f}-{tuned.best_active.p_full:.1f}",
+            brier_raw=mean("brier_raw"), brier_cal=mean("brier_cal"),
+            ece_raw=mean("ece_raw"), ece_cal=mean("ece_cal"),
         ))
+        cpiece = conf_sim.period_pnl().copy()
+        if len(cpiece):
+            cpiece.iloc[0] = 0.0
+        conf_equity_pieces.append(cpiece)
         # Collect per-period P&L increments; cumsum across quarters gives a continuous
         # curve. Zero the first period of each quarter (it only revalues the identical
         # initial inventory, not a trade result) to avoid a stitching sawtooth.
@@ -100,7 +150,8 @@ def run():
         ml_equity_pieces.append(piece)
 
     _report(results)
-    _plot(results, ml_equity_pieces)
+    _report_confidence(results)
+    _plot(results, ml_equity_pieces, conf_equity_pieces)
     return results
 
 
@@ -131,7 +182,45 @@ def _report(results):
     print(f"  Worst quarter P&L       £{min(r.ml_pnl for r in results):,.0f}")
 
 
-def _plot(results, ml_equity_pieces):
+def _report_confidence(results):
+    """Honest before/after for issue #15: heuristic vs calibrated confidence sizing."""
+    if not results:
+        return
+    print("\nCalibrated confidence sizing vs heuristic (same forecast; ramp + calibration "
+          "tuned on pre-quarter history only):\n")
+    print(f"{'quarter':>8}{'heur P&L':>10}{'conf P&L':>10}{'delta':>9}{'heur Sh':>9}{'conf Sh':>9}"
+          f"{'heur DD':>9}{'conf DD':>9}{'heur MWh':>9}{'conf MWh':>9}{'ramp':>9}{'val picks':>10}"
+          f"{'Brier raw':>10}{'Brier cal':>10}")
+    for r in results:
+        print(f"{r.quarter:>8}{r.ml_pnl:>10,.0f}{r.conf_pnl:>10,.0f}{r.conf_pnl - r.ml_pnl:>9,.0f}"
+              f"{r.ml_sharpe:>9.2f}{r.conf_sharpe:>9.2f}{r.ml_maxdd:>9.2%}{r.conf_maxdd:>9.2%}"
+              f"{r.ml_mwh:>9,.0f}{r.conf_mwh:>9,.0f}{r.conf_ramp:>9}"
+              f"{'conf' if r.conf_selected else 'heur':>10}{r.brier_raw:>10.4f}{r.brier_cal:>10.4f}")
+    n = len(results)
+    ml, conf, sel = (sum(getattr(r, k) for r in results) for k in ("ml_pnl", "conf_pnl", "sel_pnl"))
+    lp = sum(r.lp_pnl for r in results)
+    ml_mwh, conf_mwh = sum(r.ml_mwh for r in results), sum(r.conf_mwh for r in results)
+    print(f"\nAggregate over {n} quarters:")
+    print(f"  Heuristic               £{ml:>9,.0f}   capture {ml / lp:.1%}   "
+          f"mean Sharpe {sum(r.ml_sharpe for r in results) / n:.2f}   "
+          f"worst DD {max(r.ml_maxdd for r in results):.2%}   £/MWh {ml / ml_mwh:.2f}")
+    print(f"  Conf. sizing (always)   £{conf:>9,.0f}   capture {conf / lp:.1%}   "
+          f"mean Sharpe {sum(r.conf_sharpe for r in results) / n:.2f}   "
+          f"worst DD {max(r.conf_maxdd for r in results):.2%}   £/MWh {conf / conf_mwh:.2f}")
+    print(f"  Conf. sizing (val-gated) £{sel:>8,.0f}   capture {sel / lp:.1%}   "
+          f"(confidence sizing deployed in {sum(r.conf_selected for r in results)}/{n} quarters)")
+    print(f"  Conf. beats heuristic   {sum(r.conf_pnl > r.ml_pnl for r in results)}/{n} quarters on P&L, "
+          f"{sum(r.conf_sharpe > r.ml_sharpe for r in results)}/{n} on Sharpe, "
+          f"{sum(r.conf_maxdd < r.ml_maxdd for r in results)}/{n} on drawdown")
+    print(f"  Brier (mean of sides)   raw {sum(r.brier_raw for r in results) / n:.4f} -> "
+          f"calibrated {sum(r.brier_cal for r in results) / n:.4f}   "
+          f"ECE raw {sum(r.ece_raw for r in results) / n:.4f} -> "
+          f"calibrated {sum(r.ece_cal for r in results) / n:.4f}   "
+          f"(calibration improves Brier in "
+          f"{sum(r.brier_cal < r.brier_raw for r in results)}/{n} quarters)")
+
+
+def _plot(results, ml_equity_pieces, conf_equity_pieces=()):
     if not results:
         return
     from pathlib import Path
@@ -141,6 +230,8 @@ def _plot(results, ml_equity_pieces):
     fig, ax = plt.subplots(1, 2, figsize=(14, 5))
     quarters = [r.quarter for r in results]
     ax[0].bar(quarters, [r.ml_pnl for r in results], color="steelblue", label="ML")
+    ax[0].plot(quarters, [r.conf_pnl for r in results], "D-", color="#0b6b5f",
+               label="ML + calibrated conf. sizing")
     ax[0].plot(quarters, [r.lp_pnl for r in results], "o--", color="green", label="LP optimum")
     ax[0].plot(quarters, [r.myopic_pnl for r in results], "^:", color="darkorange", label="perfect (myopic)")
     ax[0].plot(quarters, [r.naive_pnl for r in results], "s--", color="grey", label="naive")
@@ -153,7 +244,12 @@ def _plot(results, ml_equity_pieces):
 
     pnl = pd.concat(ml_equity_pieces)
     equity = pnl.groupby(pnl.index).last().sort_index().cumsum()
-    ax[1].plot(equity.index, equity.values, color="steelblue")
+    ax[1].plot(equity.index, equity.values, color="steelblue", label="ML heuristic")
+    if conf_equity_pieces:
+        cp = pd.concat(conf_equity_pieces)
+        ceq = cp.groupby(cp.index).last().sort_index().cumsum()
+        ax[1].plot(ceq.index, ceq.values, color="#0b6b5f", label="ML + calibrated conf. sizing")
+        ax[1].legend()
     ax[1].set_title("Cumulative ML P&L across regimes")
     ax[1].set_ylabel("Cumulative P&L (£)")
     ax[1].grid(True, alpha=0.3)

@@ -86,3 +86,18 @@ def feature_importances(model, feature_names):
     predicted a move. (For rigorous attribution, swap in SHAP later.)"""
     import pandas as pd
     return pd.Series(model.feature_importances_, index=feature_names).sort_values(ascending=False)
+
+
+def fit_classifier(X_train, y_train, n_estimators: int = 200, max_depth=None,
+                   min_samples_leaf: int = 4):
+    """Fast single-fit probabilistic classifier (no grid search), the classification
+    counterpart of ``fit_regressor``. ``class_weight="balanced"`` matches
+    ``train_classifier``; it deliberately distorts the raw ``predict_proba`` away from the
+    base rate, which is one reason the output must be calibrated (see calibration.py)
+    before it is used as a probability."""
+    model = RandomForestClassifier(
+        n_estimators=n_estimators, max_depth=max_depth,
+        min_samples_leaf=min_samples_leaf, max_features="sqrt",
+        class_weight="balanced", random_state=42, n_jobs=-1)
+    model.fit(X_train, y_train)
+    return model

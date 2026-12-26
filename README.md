@@ -105,6 +105,7 @@ python training.py     # train + persist forecast models on the training window
 python backtest.py     # single-window tuned out-of-sample backtest + benchmark comparison
 python robustness.py   # expanding-window walk-forward across every quarter (+ plot in figs/)
 python risk.py         # Stage 5 risk report: tail metrics, forecast-error sensitivity, regime stress
+python calibration.py  # reliability curve + Brier/ECE of P(trade pays), raw vs calibrated (+ plot in figs/)
 python docs/build_report.py  # render the "How it works" PDF from figs/ into docs/
 pytest -q              # verify the pipeline on synthetic data (no CSVs needed)
 ```
@@ -118,6 +119,14 @@ foresight optimal dispatch, `optimize.py`, a genuine upper bound), the perfect-f
 *myopic* reference, and the naïve baseline — with P&L, £/MWh, Sharpe, max drawdown and
 VaR, plus the top forecast drivers. Capture-vs-LP is the honest "how much of the
 achievable value did the forecast get?" metric.
+
+`calibration.py` calibrates the two *P(trade pays net of costs)* classifiers (base model
+fit on train, isotonic/sigmoid map fit on validation only) and reports Brier / ECE /
+reliability on the unseen test window. `backtest.py` and `robustness.py` then compare the
+heuristic against **calibrated confidence sizing** (`decision.ConfidenceSizing`, tuned on
+validation by `tuning.tune_confidence`). Result on 2023–24: calibration improves the
+probabilities, but confidence sizing does not beat the heuristic — see
+[RESULTS.md](RESULTS.md) §5. It is therefore off by default (`confidence=None`).
 
 ## Configuration
 - `BatteryConfig.yaml` — capacity/power/efficiency/SoC limits/degradation (consistent kWh & kW).
