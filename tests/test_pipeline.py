@@ -427,3 +427,57 @@ def test_confidence_tuning_stays_inside_pre_test_history_and_is_feasible():
     soc = np.array(res.soc_kwh)
     assert soc.min() >= BATT.capacity_kwh * BATT.soc_min - 1e-6
     assert soc.max() <= BATT.capacity_kwh * BATT.soc_max + 1e-6
+
+
+# --- Validation-tuned commercial gate (min_edge_per_mwh) ----------------------------------
+
+def test_min_edge_gate_is_tuned_on_validation_only_and_default_wins_ties():
+    """tune_min_edge picks the P&L-best gate on the validation window, always considers
+    the configured gate, never reads later data, and keeps the default on a tie."""
+    from tuning import tune_min_edge, with_min_edge
+    df, X, fit_idx, cal_idx, test_idx, h = _calibration_fixture()
+    grid = [0.0, 3.0, 8.0, 500.0]
+    best, rows = tune_min_edge(df, X, BATT, TRADE, fit_idx, cal_idx, h, grid=grid)
+    assert [r.min_edge for r in rows] == sorted(grid)
+    assert best == max(rows, key=lambda r: r.total_pnl).min_edge
+    assert TRADE.min_edge_per_mwh in [r.min_edge for r in rows]
+    # An absurdly high gate never trades; a lower gate trades at least as much energy.
+    by = {r.min_edge: r for r in rows}
+    # (Its P&L is not 0: equity marks the untouched opening inventory to market.)
+    assert by[500.0].n_trades == 0 and by[500.0].throughput_mwh == 0.0
+    assert by[0.0].throughput_mwh >= by[8.0].throughput_mwh >= by[500.0].throughput_mwh
+
+    # The configured gate is added even if the grid omits it, and wins an exact tie.
+    tie_best, tie_rows = tune_min_edge(df, X, BATT, TRADE, fit_idx, cal_idx, h, grid=[900.0, 950.0])
+    assert tie_best in [r.min_edge for r in tie_rows] and len(tie_rows) == 3
+    assert len({r.total_pnl for r in tie_rows if r.min_edge >= 900.0}) == 1   # nobody trades
+    flat = with_min_edge(TRADE, 900.0)                       # every candidate is identical
+    assert tune_min_edge(df, X, BATT, flat, fit_idx, cal_idx, h, grid=[950.0, 990.0])[0] == 900.0
+
+    # No leakage: scrambling the test window cannot change the choice; windows must be ordered.
+    df2 = df.copy()
+    df2.loc[test_idx, ["SystemSellPrice", "SystemBuyPrice"]] *= -3.0
+    best2, rows2 = tune_min_edge(df2, X, BATT, TRADE, fit_idx, cal_idx, h, grid=grid)
+    assert best2 == best and [r.total_pnl for r in rows2] == [r.total_pnl for r in rows]
+    with pytest.raises(ValueError):
+        tune_min_edge(df, X, BATT, TRADE, cal_idx, fit_idx, h, grid=grid)
+    assert TRADE.min_edge_per_mwh == 3.0                     # the frozen config is untouched
+
+
+def test_sweep_can_include_the_gate_and_defaults_to_the_configured_one():
+    """sweep() without min_edges behaves as before; with them, every (horizon, sizing,
+    gate) combination is scored and the configured gate is always among the rows."""
+    from features import active_feature_columns
+    from tuning import sweep
+    df = make_market(days=30, seed=2)
+    feats = build_features(df)
+    idx = feats.index[feats[active_feature_columns(feats)].notna().all(axis=1)]
+    tr, va = idx[: int(len(idx) * 0.7)], idx[int(len(idx) * 0.7):]
+    _, plain = sweep(df, feats, BATT, TRADE, tr, va, horizons=[4], size_scales=[0.0])
+    assert len(plain) == 1 and plain[0].min_edge == TRADE.min_edge_per_mwh
+    best, rows = sweep(df, feats, BATT, TRADE, tr, va, horizons=[4], size_scales=[0.0],
+                       min_edges=[0.0, 10.0])
+    assert sorted(r.min_edge for r in rows) == [0.0, 3.0, 10.0]
+    assert best.total_pnl == max(r.total_pnl for r in rows)
+    same = next(r for r in rows if r.min_edge == TRADE.min_edge_per_mwh)
+    assert same.total_pnl == pytest.approx(plain[0].total_pnl)   # gate=default reproduces it

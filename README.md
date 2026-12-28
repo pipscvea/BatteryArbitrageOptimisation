@@ -188,7 +188,9 @@ the output.
 ## Configuration
 - `BatteryConfig.yaml` — capacity/power/efficiency/SoC limits/degradation (consistent kWh & kW).
 - `TradingConfig.yaml` — starting balance, transaction cost, and `min_edge_per_mwh`
-  (the commercial gate: forecasts below this expected edge are not traded).
+  (the commercial gate: forecasts below this expected edge are not traded). `backtest.py`
+  and `robustness.py` also report a **validation-tuned** gate next to the configured one;
+  on 2023–24 it prefers £0–£2 and is worth about +1% (see [RESULTS.md](RESULTS.md) §6).
 
 ## Status & honesty note
 The pipeline has been run on real GB data (Elexon BMRS, 2023–2024, ~35,000 half-hourly

@@ -24,7 +24,7 @@ from strategy import model_requests
 from mpc import mpc_requests, diurnal_climatology
 from simulate import simulate
 from evaluate import evaluate
-from tuning import sweep, tune_confidence
+from tuning import DEFAULT_MIN_EDGES, sweep, tune_confidence, with_min_edge
 from calibration import evaluate_calibration, print_reports, purge
 from optimize import optimal_dispatch
 import benchmarks
@@ -48,12 +48,21 @@ def run():
     train_idx, val_idx, test_idx = three_way_split(valid_idx)
 
     # Stage 3 tuning on validation (never on test).
-    best, rows = sweep(df, feats, batt, trade, train_idx, val_idx)
-    print("Horizon x sizing sweep (validation P&L):")
-    print(f"{'horizon':>8}{'size_scale':>12}{'val P&L £':>12}{'Sharpe':>9}{'trades':>8}")
-    for r in rows[:8]:
-        print(f"{r.horizon:>8}{r.size_scale:>12.0f}{r.total_pnl:>12,.0f}{r.sharpe:>9.2f}{r.n_trades:>8}")
-    print(f"-> chosen: horizon={best.horizon}, size_scale={best.size_scale}\n")
+    # The gate (min_edge_per_mwh) is swept jointly with horizon and sizing. ``best`` keeps
+    # the CONFIGURED gate (the deployed strategy, comparable with earlier results);
+    # ``best_gate`` is the overall validation winner, reported alongside it on test.
+    best_gate, rows = sweep(df, feats, batt, trade, train_idx, val_idx,
+                            min_edges=DEFAULT_MIN_EDGES)
+    best = next(r for r in rows if r.min_edge == trade.min_edge_per_mwh)
+    print("Horizon x sizing x gate sweep (validation P&L):")
+    print(f"{'horizon':>8}{'size_scale':>12}{'min_edge':>10}{'val P&L £':>12}{'Sharpe':>9}{'trades':>8}")
+    for r in rows[:10]:
+        print(f"{r.horizon:>8}{r.size_scale:>12.0f}{r.min_edge:>10.0f}{r.total_pnl:>12,.0f}"
+              f"{r.sharpe:>9.2f}{r.n_trades:>8}")
+    print(f"-> configured gate £{trade.min_edge_per_mwh:.0f}/MWh: horizon={best.horizon}, "
+          f"size_scale={best.size_scale} (val P&L £{best.total_pnl:,.0f})")
+    print(f"-> validation-tuned gate: £{best_gate.min_edge:.0f}/MWh, horizon={best_gate.horizon}, "
+          f"size_scale={best_gate.size_scale} (val P&L £{best_gate.total_pnl:,.0f})\n")
 
     # Issue #15 — calibrated confidence sizing, tuned strictly inside train+validation:
     # base classifiers on TRAIN, calibration map on the first half of VALIDATION, the
@@ -78,6 +87,14 @@ def run():
     y_move = tradeable_move(df, batt.efficiency_one_way, 0.0, best.horizon)
     fit_valid = fit_idx[y_change.loc[fit_idx].notna()]
     reg, _, _ = train_regressor(X.loc[fit_valid], y_change.loc[fit_valid])
+    # Regressor for the validation-tuned gate (same model unless it also picked another horizon).
+    if best_gate.horizon == best.horizon:
+        reg_gate = reg
+    else:
+        y_gate = forward_price_change(df, best_gate.horizon)
+        fit_gate = purge(train_idx.union(val_idx), best_gate.horizon)
+        fit_gate = fit_gate[y_gate.loc[fit_gate].notna()]
+        reg_gate, _, _ = train_regressor(X.loc[fit_gate], y_gate.loc[fit_gate])
     clf, _, _ = train_classifier(X.loc[fit_valid], y_move.loc[fit_valid])
     auc = roc_auc_score(y_move.loc[test_idx], clf.predict_proba(X.loc[test_idx])[:, 1])
 
@@ -110,6 +127,9 @@ def run():
     strategies = {
         "ML forecast (myopic heuristic)": model_requests(reg, X.loc[test_idx], df_test, batt, trade,
                                               size_scale=best.size_scale),
+        f"ML, validation-tuned gate £{best_gate.min_edge:.0f} (h={best_gate.horizon})": model_requests(
+            reg_gate, X.loc[test_idx], df_test, batt, with_min_edge(trade, best_gate.min_edge),
+            size_scale=best_gate.size_scale),
         f"ML + calibrated conf. sizing ({tag})": model_requests(
             reg, X.loc[test_idx], df_test, batt, trade, size_scale=best.size_scale,
             prob_charge=p_cal[0], prob_discharge=p_cal[1], confidence=conf),

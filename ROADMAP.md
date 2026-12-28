@@ -24,7 +24,10 @@ Status: `labels.py` defines forward-looking targets incl. a probabilistic
 `tradeable_move` classifier target. Regression + directional targets implemented.
 The forecast **horizon is tuned on a validation window** (`tuning.py`) — a battery
 arbitrages the daily swing, so h=1 is the wrong lever; the sweep selects it by
-commercial P&L. **Probabilistic calibration is done** (`calibration.py`, issue #15):
+commercial P&L. The **edge gate `min_edge_per_mwh` is tuned the same way**
+(`tuning.tune_min_edge`): validation always prefers £0–£2 over the configured £3, worth
++1.3% out-of-sample (£127.8k vs £126.2k; better in 6/7 quarters) — real but small, and the
+response is flat below £3, so the config default is left as is. **Probabilistic calibration is done** (`calibration.py`, issue #15):
 P(charge pays) / P(discharge pays) classifiers are calibrated on validation only
 (isotonic/sigmoid on a frozen base model) and reported with reliability curves, Brier and
 ECE. Out-of-sample Brier improves in 6/7 walk-forward quarters (0.199 → 0.196) — a real
